@@ -285,24 +285,33 @@
     y += 2;
     form.sections.forEach(section);
 
-    ensure(120); bar('Sign here');
-    const sw = (CW - 12) / 2;
-    [['Customer signature', sigs.customer, sigs.customerName], ['Technician signature', sigs.tech, sigs.techName]].forEach((s, k) => {
-      const x = M + k * (sw + 12);
-      label(s[0], x, y);
-      doc.setDrawColor(...LINE); doc.setLineWidth(0.8); doc.roundedRect(x, y + 4, sw, 62, 2, 2, 'S');
-      if (s[1]) { try { doc.addImage(s[1], 'PNG', x + 8, y + 7, sw - 16, 56); } catch (e) {} }
-      font('normal', 10); set(INK); doc.text(clean(s[2] || ''), x + 2, y + 80);
-      font('normal', 9); set(GRAY); doc.text('Signed ' + clean(sigs.signedAt || ''), x + sw - 2, y + 80, { align: 'right' });
-    });
-    y += 90;
+    if (sigs.unsigned) {
+      /* v2.8.5: an invoice sent after the visit. No signature boxes, one plain line. */
+      ensure(60); bar(form.id === 'invoice' ? 'Sent after the visit' : 'No signature');
+      font('normal', 10.5); set(INK); doc.text(form.id === 'invoice' ? 'This invoice was sent after the visit, so it carries no signature.' : 'No signature was taken on this form.', M + 2, y + 12);
+      y += 34;
+    } else {
+      ensure(120); bar('Sign here');
+      const sw = (CW - 12) / 2;
+      [['Customer signature', sigs.customer, sigs.customerName], ['Technician signature', sigs.tech, sigs.techName]].forEach((s, k) => {
+        const x = M + k * (sw + 12);
+        label(s[0], x, y);
+        doc.setDrawColor(...LINE); doc.setLineWidth(0.8); doc.roundedRect(x, y + 4, sw, 62, 2, 2, 'S');
+        if (s[1]) { try { doc.addImage(s[1], 'PNG', x + 8, y + 7, sw - 16, 56); } catch (e) {} }
+        font('normal', 10); set(INK); doc.text(clean(s[2] || ''), x + 2, y + 80);
+        if (s[1]) { font('normal', 9); set(GRAY); doc.text('Signed ' + clean(sigs.signedAt || ''), x + sw - 2, y + 80, { align: 'right' }); }   /* v2.8.5: a date only with a real signature */
+      });
+      y += 90;
+    }
 
     const pages = doc.getNumberOfPages();
     for (let p = 1; p <= pages; p++) {
       doc.setPage(p);
       doc.setDrawColor(...P); doc.setLineWidth(1); doc.line(M, H - 44, W - M, H - 44);
-      const disc = clean(brand.disclosure || '');  /* empty since v2.7 (no footer line) */
-      font('bold', 9); set(A); doc.text(clean(brand.thanks || ('Thanks for choosing ' + brand.name + '.')), W / 2, H - (disc ? 32 : 30), { align: 'center' });
+      let disc = clean(brand.disclosure || '');  /* empty since v2.7; never print the old licensed-contractor line */
+      if (/licen[sc]ed\s+contractor|not\s+licen[sc]ed|unlicen[sc]ed/i.test(disc)) disc = '';   /* v2.8.5: any wording of it, from an old saved setting too */
+      font('bold', 9); set(A); let thx = clean(brand.thanks || ''); if (!thx || /licen[sc]ed\s+contractor|not\s+licen[sc]ed|unlicen[sc]ed/i.test(thx)) thx = 'Thanks for choosing ' + clean(brand.name) + '.';
+      doc.text(thx, W / 2, H - (disc ? 32 : 30), { align: 'center' });
       if (disc) { font('bold', 8); set(INK); doc.text(disc, W / 2, H - 21, { align: 'center' }); }
       font('normal', 7.5); set(GRAY); doc.text('Form ' + clean(vals._id || '') + '   |   Page ' + p + ' of ' + pages, W / 2, H - (disc ? 11 : 18), { align: 'center' });
     }
