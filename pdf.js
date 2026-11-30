@@ -209,7 +209,7 @@
             font('normal', 10.5); set(INK); doc.text(ls, M + 14, y + 30);
             y += h + 8;
             /* the balance they owe on this option after any credit on the form, this option only */
-            const pl = partnerTxt(Math.max(0, num(o.price) - num(vals.credit || vals.diag_credit || 0))); if (pl) { ensure(16); font('bold', 9.5); set([29, 77, 43]); doc.text(pl, M + 14, y - 1); y += 14; }
+            const pl = partnerTxt(num(o.price));   /* v2.10.1: the job's full price, before the diagnostic credit */ if (pl) { ensure(16); font('bold', 9.5); set([29, 77, 43]); doc.text(pl, M + 14, y - 1); y += 14; }
           });
           break;
         }
