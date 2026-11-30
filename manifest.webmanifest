@@ -1,6 +1,6 @@
 {
-  "name": "Shop CRM",
-  "short_name": "Shop CRM",
+  "name": "KEG",
+  "short_name": "KEG",
   "start_url": "./#today",
   "scope": "./",
   "display": "standalone",
