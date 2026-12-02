@@ -104,15 +104,85 @@
     return fill(arr[Math.min(step, arr.length - 1)], ctx);
   }
   function lastOutTextDay(lead) {
-    let best = ''; (lead && lead.log || []).forEach(e => { if (e.dir === 'out' && !e.test && (e.ch === 'text' || e.ch === 'touch')) { const d = dayOf(e.at); if (d > best) best = d; } }); return best;
+    let best = ''; (lead && lead.log || []).forEach(e => { if (e.dir === 'out' && !e.test && (e.ch === 'text' || e.ch === 'touch' || e.ch === 'sms')) { const d = dayOf(e.at); if (d > best) best = d; } }); return best;
   }
+  // one outbound text or email per lead per day (calls do not count)
+  function lastOutMsgDay(lead) {
+    let best = ''; (lead && lead.log || []).forEach(e => { if (e.dir === 'out' && !e.test && /^(text|touch|sms|email|mail)$/i.test(e.ch || '')) { const d = dayOf(e.at); if (d > best) best = d; } }); return best;
+  }
+  function isDead(d) { return !d || ['closed', 'superseded', 'void', 'draft-deleted'].includes(d.status) || !!d.supersededBy && d.status === 'superseded'; }
+  function leadHeld(l) { return !!(l && (l.hold === true || /^(y|yes|true|1|on)$/i.test(String(l.hold == null ? '' : l.hold).trim()))); }
+  function docHeld(d) { return !!(d && (d.hold || d.ladderHold)); }
+  function isChasing(d, l) { return !!(d && isSent(d) && isOpen(d) && !isDead(d) && !leadHeld(l) && !docHeld(d)); }
+  function jobWhen(j) {
+    const s = String((j && j.start) || '');
+    const tm = /[ T](\d{2}:\d{2})/.exec(s);
+    return { date: s.slice(0, 10), time: (tm && tm[1]) || (j && j.time) || '' };
+  }
+  function bookingsAhead(l, now) {
+    const td = today(now), out = [];
+    if (!l || l.dnc) return out;
+    const seen = {};
+    const add = (date, time, what, amount, jobId) => {
+      if (!date || date < td) return;
+      const k = date + '|' + (time || '') + '|' + (jobId || what || '');
+      if (seen[k]) return; seen[k] = 1;
+      out.push({ date, time: time || '', what: what || '', amount: whole(amount), jobId: jobId || '' });
+    };
+    if (l.booking && l.booking.date) add(l.booking.date, l.booking.time, l.booking.what, l.booking.amount, l.booking.jobId);
+    (l.jobs || []).forEach(j => {
+      if (!j || j.done || j.canceled) return;
+      const w = jobWhen(j);
+      if (l.booking && l.booking.date === w.date && (!l.booking.jobId || l.booking.jobId === j.id)) return;
+      add(w.date, w.time, j.type || j.note || '', j.amount, j.id);
+    });
+    out.sort((a, b) => (a.date + (a.time || '')) < (b.date + (b.time || '')) ? -1 : 1);
+    return out;
+  }
+  function awaitingReply(l, now) {
+    if (!l || l.replyHandled || l.dnc) return false;
+    if (bookingsAhead(l, now).length) return false;
+    const li = lastIn(l); return !!(li && li > lastOut(l));
+  }
+  function nameKey(n) { return String(n || '').toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(w => w.length > 1).join(' '); }
+  function preferChannel(l) {
+    const c = String((l && (l.channel || l.prefer)) || '').toLowerCase();
+    if (c === 'email' || c === 'mail') return 'email';
+    if (c === 'call' || c === 'phone') return 'call';
+    if (c === 'text' || c === 'sms') return 'text';
+    return inferChannel(l);
+  }
+  function inferChannel(l) {
+    if (!l) return 'text';
+    const n = { text: 0, email: 0, call: 0 };
+    (l.log || []).forEach(e => {
+      const ch = String(e.ch || '').toLowerCase();
+      if (/^(text|sms|imessage|touch)$/.test(ch)) n.text++;
+      else if (/^(email|mail)$/.test(ch)) n.email++;
+      else if (/^(call|phone)$/.test(ch)) n.call++;
+    });
+    const blob = [l.notes, l.nextStep, l.next_step, l.need].join(' ');
+    if (/\bno texts?\b|\bemail only\b|\blandline\b/i.test(blob) && (n.email || l.email)) return 'email';
+    if (n.email >= n.text && n.email >= n.call && n.email > 0) return 'email';
+    if (n.call > n.text && n.call > n.email) return 'call';
+    return 'text';
+  }
+  function isOldHeld(l) {
+    if (!l) return false;
+    if (l.hold === true || /^(y|yes|true|1|on)$/i.test(String(l.hold == null ? '' : l.hold).trim())) return true;
+    if (/(^|[;,\s])[\w-]*(hold|held|paused?)(?=[;,\s]|$)/i.test(String(l.tags || ''))) return true;
+    if (/\b(on hold|hold|held|paused?)\b/i.test(String(l.next_step || l.nextStep || ''))) return true;
+    return false;
+  }
+  function quoteFamily(no) { const m = /^([A-Za-z]+)-/.exec(no || ''); return m ? m[1].toUpperCase() : ''; }
+  function quoteRev(no) { const m = /-([0-9]+)/.exec(no || ''); return m ? +m[1] : 0; }
   // every follow-up the lead could get: doc ladder steps + lead custom touches. One per day per lead.
   function leadAgenda(state, lead, now) {
     const td = today(now), items = [];
-    if (!lead || lead.dnc) return [];
+    if (!lead || lead.dnc || leadHeld(lead)) return [];
     const customs = (lead.touches || []).filter(t => !t.removed && !t.done);
     const used = new Set();
-    const docs = Object.values(state.docs || {}).filter(d => d.leadId === lead.id && isSent(d) && isOpen(d) && !d.ladderHold);
+    const docs = Object.values(state.docs || {}).filter(d => d.leadId === lead.id && isSent(d) && isOpen(d) && !isDead(d) && !docHeld(d));
     docs.sort((a, b) => openAmount(b) - openAmount(a));
     docs.forEach(d => {
       const done = (d.touches || []).filter(t => !t.test), maxDone = done.reduce((m, t) => Math.max(m, t.step), -1);
@@ -128,7 +198,7 @@
     });
     customs.filter(t => !used.has(t.id)).forEach(t => items.push({ leadId: lead.id, docId: '', step: -1, date: t.date, origDate: t.date, text: t.text, customId: t.id, amt: 0, kind: 'custom' }));
     // never two texts a day: a lead already texted today moves to tomorrow; same-day items spread to the next free day
-    const texted = lastOutTextDay(lead);
+    const texted = lastOutMsgDay(lead);
     items.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (b.kind === 'custom') - (a.kind === 'custom') || b.amt - a.amt);
     // a due (past) item counts as today
     items.forEach(it => { if (it.date < td) { it.overdue = diffDays(it.date, td); it.date = td; } });
@@ -151,26 +221,38 @@
   function board(state, now) {
     now = now == null ? Date.now() : now; const td = today(now);
     const leads = state.leads || {}, docs = Object.values(state.docs || {});
-    const out = { total: 0, dueToday: [], upcoming: [], drafts: [], replies: [], newLeads: [], jobs: [], open: [] };
+    const out = { total: 0, dueToday: [], upcoming: [], drafts: [], replies: [], newLeads: [], jobs: [], open: [], held: [], booked: [] };
     docs.forEach(d => {
-      if (d.status === 'draft' && !d.sentAt && (optionPrice((d.options || [])[0] || {}) > 0 || sum(d.charges, c => c.amt) > 0)) out.drafts.push({ doc: d, amt: hasInvoice(d) ? invoiceTotal(d) : openAmount(d) });
-      if (!isSent(d) || !isOpen(d)) return;
-      const amt = openAmount(d); out.total += amt;
-      const nt = nextTouchFor(state, d, now), lead = leads[d.leadId];
-      const row = { doc: d, lead, amt, next: nt, range: hasQuote(d) && !hasInvoice(d) ? optionRange(d) : null, dnc: lead && lead.dnc };
+      const lead = leads[d.leadId];
+      const liveDraft = d.status === 'draft' && !d.sentAt && !isDead(d) && !leadHeld(lead) && !docHeld(d) && (optionPrice((d.options || [])[0] || {}) > 0 || sum(d.charges, c => c.amt) > 0);
+      if (liveDraft) out.drafts.push({ doc: d, amt: hasInvoice(d) ? invoiceTotal(d) : (openAmount(d) || optionPrice((d.options || [])[0] || {}) || invoiceTotal(d)), lead });
+      if (isDead(d) || !isOpen(d)) return;
+      const amt = openAmount(d);
+      const held = leadHeld(lead) || docHeld(d);
+      const nt = held ? null : nextTouchFor(state, d, now);
+      const row = { doc: d, lead, amt, next: nt, range: hasQuote(d) && !hasInvoice(d) ? optionRange(d) : null, dnc: lead && lead.dnc, held };
+      if (held) { out.held.push(row); if (isSent(d) || hasInvoice(d)) out.total += amt; return; }
+      if (!isSent(d)) return;
+      out.total += amt;
       out.open.push(row);
       if (nt && nt.date <= td) out.dueToday.push(row); else out.upcoming.push(row);
     });
     Object.values(leads).forEach(l => {
-      (l.jobs || []).forEach(j => { if (j.amount && !j.paid && !/paid/i.test(j.pay_status || '') && !j.invoiceDoc) { out.jobs.push({ lead: l, job: j, amt: whole(j.amount) }); out.total += whole(j.amount); } });
-      const li = lastIn(l); if (li && li > lastOut(l) && !l.replyHandled) out.replies.push({ lead: l, at: li, wait: minsSince(li, now) });
+      (l.jobs || []).forEach(j => {
+        if (!(j.amount && !j.paid && !/paid/i.test(j.pay_status || '') && !j.invoiceDoc)) return;
+        const start = String(j.start || '').slice(0, 10);
+        if (start && start > td) return; // a future job is booked, not yet to collect
+        out.jobs.push({ lead: l, job: j, amt: whole(j.amount) }); out.total += whole(j.amount);
+      });
+      const li = lastIn(l); if (awaitingReply(l, now)) out.replies.push({ lead: l, at: li, wait: minsSince(li, now) });
       if (!l.firstContactAt && l.created && !l.dnc && (l.stage === 'New' || !l.stage) && minsSince(l.created, now) < 60 * 24 * 14 && l.isNew) out.newLeads.push({ lead: l, wait: minsSince(l.created, now) });
-      // custom touches without a doc (migrated one-off check-ins) are due follow-ups too
       leadAgenda(state, l, now).filter(it => it.kind === 'custom' && it.date <= td).forEach(it => out.dueToday.push({ doc: null, lead: l, amt: 0, next: it }));
+      bookingsAhead(l, now).forEach(bk => out.booked.push({ lead: l, booking: bk, id: l.id, name: l.name }));
     });
-    out.booked = Object.values(leads).filter(l => l.booking && l.booking.date >= td && !l.dnc).sort((a, b) => (a.booking.date + (a.booking.time || '')) < (b.booking.date + (b.booking.time || '')) ? -1 : 1);
-    out.toCall = Object.values(leads).filter(l => !l.dnc && l.nextDate && l.nextDate <= td && !['Lost', 'Paid'].includes(l.stage) && /\b(call|ring)\b/i.test(l.nextStep || '') && !/find (a |the )?phone/i.test(l.nextStep || ''));
-    out.owed = out.open.filter(r => hasInvoice(r.doc) && balance(r.doc) > 0).reduce((s2, r) => s2 + r.amt, 0) + out.jobs.reduce((s2, r) => s2 + r.amt, 0);
+    out.booked.sort((a, b) => (a.booking.date + (a.booking.time || '')) < (b.booking.date + (b.booking.time || '')) ? -1 : 1);
+    out.toCall = Object.values(leads).filter(l => !l.dnc && !leadHeld(l) && l.nextDate && l.nextDate <= td && !['Lost', 'Paid'].includes(l.stage) && /\b(call|ring)\b/i.test(l.nextStep || '') && !/find (a |the )?phone/i.test(l.nextStep || ''));
+    // money owed includes held unpaid invoices (real money); quotes to chase do not include held or replaced quotes
+    out.owed = docs.filter(d => hasInvoice(d) && !isDead(d) && balance(d) > 0).reduce((s2, d) => s2 + balance(d), 0) + out.jobs.reduce((s2, r) => s2 + r.amt, 0);
     out.quoted = out.open.filter(r => !(hasInvoice(r.doc) && balance(r.doc) > 0)).reduce((s2, r) => s2 + r.amt, 0);
     out.quoteCount = out.open.filter(r => !(hasInvoice(r.doc) && balance(r.doc) > 0)).length;
     out.replies.sort((a, b) => b.wait - a.wait); out.newLeads.sort((a, b) => b.wait - a.wait);
@@ -202,7 +284,10 @@
         dnc: !!l.do_not_contact, dncReason: l.dnc_reason || '', touches: (l.touches || []).map(t => Object.assign({}, t)),
         jobs: (l.jobs || []).map(j => Object.assign({}, j)), log: [], legacy: l,
         ladder: l.ladder_start ? { start: l.ladder_start, paused: l.ladder_paused || '' } : null,
-        firstContactAt: 1, isNew: false
+        firstContactAt: 1, isNew: false,
+        hold: isOldHeld(l), holdReason: isOldHeld(l) ? 'Brought over from the old app.' : '',
+        holdOffers: Array.isArray(l.hold_offers) ? l.hold_offers.slice() : [],
+        channel: ''
       };
       if (n.dnc) counts.dnc++; if (n.ladder) counts.ladders++; counts.touches += n.touches.length; counts.jobs += n.jobs.length;
       st.leads[n.id] = n; counts.leads++;
@@ -231,7 +316,7 @@
       seenBrand[name] = id; return id;
     }
     quotes.forEach(q => {
-      const lead = st.leads[q.leadId];
+      let lead = st.leads[q.leadId];
       const doc = {
         id: 'D-' + q.id, no: q.no, type: 'quote', leadId: q.leadId || '', brandId: brandFor(q), trade: q.pack || 'hvac',
         date: q.date || '', validUntil: q.valid_until || (q.date && q.holdDays ? addDays(q.date, q.holdDays) : ''),
@@ -247,7 +332,10 @@
         sends: q.sent ? [{ at: q.sentAt || ptStampToMs(q.date), to: (q.cust && q.cust.phone) || '', via: 'text', test: false, note: 'from old app' + (q.sent_note ? ': ' + q.sent_note : '') }] : [],
         touches: [], payments: [], legacy: q
       };
-      if (lead && !doc.cust.name) doc.cust.name = lead.name;
+      if (!lead) lead = findLeadByCust(st, q.cust || {});
+      if (lead) { doc.leadId = lead.id; if (!doc.cust.name) doc.cust.name = lead.name; }
+      if (q.ladder_hold) { doc.hold = true; doc.ladderHold = q.ladder_hold; }
+      if (q.superseded_by) { doc.supersededBy = q.superseded_by; if (!q.won) doc.status = 'superseded'; }
       st.docs[doc.id] = doc; counts.quotes++;
     });
     (crm.docs || []).forEach(x => {
@@ -270,8 +358,83 @@
     st.payouts = J(d.mt_payouts, []) || []; counts.payouts = (Array.isArray(st.payouts) ? st.payouts : Object.keys(st.payouts)).length;
     st.legacyBiz = { packs: biz.packs || {}, reps: biz.reps || [] };
     st.counters = { quote: 0, invoice: whole(J(d.mtf_invno, 0)) || 0, seq: J(d.mt_quote_seq, {}) || {} };
+    upgrade(st);
     st.migration = { at: st.importedAt, counts };
     return { state: st, counts };
+  }
+
+  function findLeadByCust(state, cust) {
+    cust = cust || {};
+    const dig = digits(cust.phone);
+    if (dig.length === 10) {
+      const hit = Object.values(state.leads || {}).filter(l => digits(l.phone) === dig);
+      if (hit.length === 1) return hit[0];
+    }
+    const key = nameKey(cust.name);
+    if (key) {
+      const hit = Object.values(state.leads || {}).filter(l => nameKey(l.name) === key);
+      if (hit.length === 1) return hit[0];
+    }
+    return null;
+  }
+
+  // idempotent repair for a migrated or already-saved v3 shop (safe to run on every boot)
+  function upgrade(state) {
+    if (!state || !state.leads) return state;
+    Object.values(state.docs || {}).forEach(d => {
+      if (d.leadId && state.leads[d.leadId]) return;
+      const lead = findLeadByCust(state, d.cust || {});
+      if (lead) d.leadId = lead.id;
+    });
+    Object.values(state.docs || {}).forEach(d => {
+      // a known first-send still waiting on the owner: hold that lead's follow-ups (do not re-hold if they already took it off)
+      if (d.no === 'KN-20261128-KATH') {
+        const l = state.leads[d.leadId];
+        if (l && !l.holdTouched) {
+          l.hold = true;
+          l.holdReason = l.holdReason || 'Follow-ups paused: the first send is still waiting on you.';
+        }
+      }
+      if (d.ladderHold && d.hold == null) d.hold = true;
+      if (d.supersededBy && d.status !== 'won' && d.status !== 'paid' && d.status !== 'superseded') d.status = 'superseded';
+    });
+    Object.values(state.leads || {}).forEach(l => {
+      const raw = l.legacy || l;
+      if (!l.holdTouched && l.hold == null && isOldHeld(raw)) { l.hold = true; l.holdReason = l.holdReason || 'Brought over from the old app.'; }
+      if (Array.isArray(raw.hold_offers) && !l.holdOffers) l.holdOffers = raw.hold_offers.slice();
+      if (!l.channel) l.channel = inferChannel(l);
+      // a future job on the lead is a booking
+      if ((!l.booking || !l.booking.date) && (l.jobs || []).length) {
+        const js = (l.jobs || []).filter(j => j && !j.done && !j.canceled && String(j.start || '').slice(0, 10));
+        js.sort((a, b) => String(a.start) < String(b.start) ? -1 : 1);
+        if (js[0]) {
+          const w = jobWhen(js[0]);
+          l.booking = { date: w.date, time: w.time, what: js[0].type || '', amount: js[0].amount, jobId: js[0].id };
+        }
+      }
+    });
+    // unsent older same-family quotes are replaced by a later sent one on the same lead
+    const by = {};
+    Object.values(state.docs || {}).forEach(d => {
+      if (!(d.type === 'quote' || d.type === 'combo') || !d.leadId) return;
+      const fam = quoteFamily(d.no); if (!fam) return;
+      (by[d.leadId + ':' + fam] = by[d.leadId + ':' + fam] || []).push(d);
+    });
+    Object.values(by).forEach(list => {
+      const later = list.filter(d => d.sentAt || d.status === 'sent' || d.status === 'won').sort((a, b) => quoteRev(b.no) - quoteRev(a.no) || (b.sentAt || 0) - (a.sentAt || 0) || String(b.no).localeCompare(String(a.no)));
+      if (!later.length) return;
+      const cur = later[0];
+      list.forEach(d => {
+        if (d.id === cur.id || d.status === 'won' || d.status === 'paid') return;
+        const olderUnsent = !d.sentAt && quoteRev(d.no) < quoteRev(cur.no);
+        const flagged = !!(d.supersededBy || d.status === 'superseded' || d.status === 'closed' || (d.legacy && (d.legacy.superseded_by || d.legacy.superseded || d.legacy.closed)));
+        if (!(olderUnsent || flagged)) return;
+        if (d.status !== 'superseded') d.status = 'superseded';
+        d.supersededBy = d.supersededBy || cur.no;
+      });
+    });
+    state.appVer = '3.0.1';
+    return state;
   }
 
   function blankState(tenant) {
@@ -388,16 +551,17 @@
   function chaseList(state, now) {
     now = now == null ? Date.now() : now; const td = today(now), by = {};
     Object.values(state.docs || {}).forEach(d => {
-      if (!isSent(d) || !isOpen(d)) return; const l = (state.leads || {})[d.leadId]; if (!l || l.dnc) return;
+      const l = (state.leads || {})[d.leadId]; if (!isChasing(d, l) || !l || l.dnc) return;
       const x = by[l.id] = by[l.id] || { lead: l, amt: 0, owed: 0, quoted: 0, docs: [], oldest: now };
       const a = openAmount(d); x.amt += a; if (hasInvoice(d) && balance(d) > 0) x.owed += a; else x.quoted += a; x.docs.push(d); x.oldest = Math.min(x.oldest, d.sentAt);
     });
     return Object.values(by).map(x => {
       const l = x.lead, li = lastIn(l), lo = lastOut(l), age = Math.max(0, diffDays(dayOf(x.oldest), td));
-      const replied = li && li > lo, quietDays = lo ? diffDays(dayOf(lo), td) : age;
-      let score = Math.log10(x.amt + 10) * 20 + (x.owed ? 25 : 0) + Math.min(age, 45) * 0.8 + (replied ? 30 : 0) + Math.min(quietDays, 14) * 1.5 - (lastOutTextDay(l) === td ? 60 : 0) - (x.docs.every(d => d.ladderHold) ? 40 : 0);
-      const why = [(x.owed ? money(x.owed) + ' owed' : '') , (x.quoted ? money(x.quoted) + ' quoted' : ''), 'sent ' + (age === 0 ? 'today' : age + 'd ago'), replied ? 'they replied, your move' : (li ? 'last reply ' + diffDays(dayOf(li), td) + 'd ago' : 'no reply yet')].filter(Boolean).join(' · ');
-      return Object.assign(x, { score: Math.round(score), age, replied: !!replied, why });
+      const booked = bookingsAhead(l, now)[0];
+      const replied = awaitingReply(l, now), quietDays = lo ? diffDays(dayOf(lo), td) : age;
+      let score = Math.log10(x.amt + 10) * 20 + (x.owed ? 25 : 0) + Math.min(age, 45) * 0.8 + (replied ? 30 : 0) + Math.min(quietDays, 14) * 1.5 - (lastOutMsgDay(l) === td ? 60 : 0);
+      const why = [(x.owed ? money(x.owed) + ' owed' : '') , (x.quoted ? money(x.quoted) + ' quoted' : ''), 'sent ' + (age === 0 ? 'today' : age + 'd ago'), booked ? 'booked ' + niceDay(booked.date) : (replied ? 'they replied, your move' : (li ? 'last reply ' + diffDays(dayOf(li), td) + 'd ago' : 'no reply yet'))].filter(Boolean).join(' · ');
+      return Object.assign(x, { score: Math.round(score), age, replied: !!replied, booked: !!booked, why });
     }).sort((a, b) => b.score - a.score);
   }
 
@@ -423,8 +587,9 @@
 
   const API = { TZ, LADDER, NEW_ERA, dayOf, stampOf, today, addDays, diffDays, niceDay, longDay, ptStampToMs, whole, money, sum,
     hasQuote, hasInvoice, creditAmt, optionPrice, optionTotal, invoiceTotal, paidAmt, tipAmt, balance, brandOf, isKnockout, partnerOptions, partnerLine,
-    optionRange, openAmount, isOpen, isSent, sentDay, stepDays, ladderDates, touchText, leadAgenda, nextTouchFor, lastOutTextDay, board, minsSince, waitLabel,
-    lastIn, lastOut, RULES, rules, zoneOf, roundClean, laborPrice, partnerPrice, zonePrice, priceSuggest, sim, TEMPLATES, TEMPLATE_NAMES, tpl, fillDrop, msgCtx, message, clock, chaseList, cheatSheet, digits, prettyPhone, isMe, uid, migrate, blankState, nextNo, parseCSV, csvLeads, fill, first, realPayments };
+    optionRange, openAmount, isOpen, isSent, sentDay, stepDays, ladderDates, touchText, leadAgenda, nextTouchFor, lastOutTextDay, lastOutMsgDay, board, minsSince, waitLabel,
+    lastIn, lastOut, RULES, rules, zoneOf, roundClean, laborPrice, partnerPrice, zonePrice, priceSuggest, sim, TEMPLATES, TEMPLATE_NAMES, tpl, fillDrop, msgCtx, message, clock, chaseList, cheatSheet, digits, prettyPhone, isMe, uid, migrate, blankState, nextNo, parseCSV, csvLeads, fill, first, realPayments,
+    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust };
   API.TOUCH = TOUCH;
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else { root.C3 = API; root.C3_TOUCH = TOUCH; }
 })(typeof self !== 'undefined' ? self : this);

@@ -206,13 +206,16 @@
   APP.acts.send = function (ds) {
     const d = APP.doc(ds.id), errs = clean(d); if (errs.length) { APP.go('edit', d.id); return APP.toast(errs[0]); }
     const l = APP.lead(d.leadId), b = APP.brand(d);
+    if (C.isDead(d)) return APP.toast('This quote was replaced. Open the current one to send.');
     if (l && l.dnc) return APP.toast('This lead is marked do not contact.');
     const msg = sendText(d);
     const prior = (d.sends || []).filter(s => !s.test).length;
     APP.sheet('<h3>Send ' + esc(APP.typeName(d).toLowerCase()) + ' ' + esc(d.no) + '</h3><div class="muted">To ' + esc(d.cust.name) + ' · ' + esc(C.prettyPhone(d.cust.phone)) + (d.cust.email ? ' · ' + esc(d.cust.email) : '') + '</div>' +
       (prior ? '<div class="banner">Sent ' + prior + ' time' + (prior > 1 ? 's' : '') + ' before. Sending again keeps the same follow-up plan.</div>' : '') +
       '<label>Message<textarea id="sendMsg" rows="4">' + esc(msg) + '</textarea></label><div class="muted sm">The PDF is attached. Your phone\'s share sheet opens: pick Messages or Mail, then press send. The message is also copied, so paste it if it is missing.</div>' +
-      '<div class="col gap mt"><button class="btn pri big" data-act="shareGo" data-id="' + esc(d.id) + '" data-x="cust">Share PDF to ' + esc(C.first(d.cust.name)) + '</button><div class="row gap"><button class="btn grow" data-act="preview" data-id="' + esc(d.id) + '">Preview PDF</button><button class="btn grow" data-act="shareGo" data-id="' + esc(d.id) + '" data-x="test">Test send (to me)</button></div></div>');
+      '<div class="col gap mt"><button class="btn pri big" data-act="shareGo" data-id="' + esc(d.id) + '" data-x="cust">Share PDF to ' + esc(C.first(d.cust.name)) + '</button>' +
+      (l && C.preferChannel(l) === 'email' && (l.email || d.cust.email) ? '<button class="btn wide" data-act="openMail" data-id="' + esc(d.id) + '">Open Mail draft</button>' : '') +
+      '<div class="row gap"><button class="btn grow" data-act="preview" data-id="' + esc(d.id) + '">Preview PDF</button><button class="btn grow" data-act="shareGo" data-id="' + esc(d.id) + '" data-x="test">Test send (to me)</button></div></div>');
   };
   function sendText(d) { const l = APP.lead(d.leadId) || { name: d.cust.name }; return C.message(APP.S, d.type === 'invoice' ? 'invoiceSend' : d.type === 'combo' ? 'comboSend' : 'quoteSend', l, d); }
   APP.sendText = sendText;
