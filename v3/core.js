@@ -182,6 +182,7 @@
     if (!lead || lead.dnc || leadHeld(lead)) return [];
     const customs = (lead.touches || []).filter(t => !t.removed && !t.done);
     const used = new Set();
+    const lastCustom = customs.reduce((m, t) => t && t.date && (!m || t.date > m) ? t.date : m, '');
     const docs = Object.values(state.docs || {}).filter(d => d.leadId === lead.id && isSent(d) && isOpen(d) && !isDead(d) && !docHeld(d));
     docs.sort((a, b) => openAmount(b) - openAmount(a));
     docs.forEach(d => {
@@ -189,9 +190,11 @@
       const steps = ladderDates(sentDay(d)).filter(s => s.step > maxDone);
       // missed steps collapse into the latest one that is due (no backlog of texts)
       const past = steps.filter(s => s.date <= td), fut = steps.filter(s => s.date > td);
-      const keep = (past.length ? [past[past.length - 1]] : []).concat(fut.slice(0, 10));
+      // queued custom one-tap touches are the plan: do not also invent a due-today auto text, and skip auto days on or before the last custom date unless a custom lands that day
+      const keep = ((past.length && !customs.length) ? [past[past.length - 1]] : []).concat(fut.slice(0, 10));
       keep.forEach(s => {
         const c = customs.find(t => t.date === s.date && !used.has(t.id));
+        if (customs.length && !c) return;
         if (c) used.add(c.id);
         items.push({ leadId: lead.id, docId: d.id, step: s.step, day: s.day, date: s.date, origDate: s.date, text: c ? c.text : touchText(state, d, lead, s.step), customId: c ? c.id : '', amt: openAmount(d), kind: 'ladder' });
       });
@@ -388,7 +391,7 @@
     });
     Object.values(state.docs || {}).forEach(d => {
       // a known first-send still waiting on the owner: hold that lead's follow-ups (do not re-hold if they already took it off)
-      if (d.no === 'KN-20261128-KATH') {
+      if (d.no === 'KN-20261128-KATH' && d.status !== 'paid') {
         const l = state.leads[d.leadId];
         if (l && !l.holdTouched) {
           l.hold = true;
@@ -433,7 +436,7 @@
         d.supersededBy = d.supersededBy || cur.no;
       });
     });
-    state.appVer = '3.0.1';
+    state.appVer = '3.0.2';
     return state;
   }
 
