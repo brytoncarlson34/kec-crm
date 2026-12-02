@@ -1,0 +1,430 @@
+/* KEG CRM v3 core: pure logic (money, dates, ladder, board, migration). No DOM. Runs in the browser and in node tests. */
+(function (root) {
+  'use strict';
+  const TZ = 'America/Los_Angeles';
+  const LADDER = [2, 5, 10, 21];          // then every 30 days
+  const MONTHLY = 30, MAX_STEPS = 16;
+  const NEW_ERA = 'With partner New Era AC Service & Repair, CSLB #1037286 (C-20)';
+
+  // ---------- dates (PT calendar days as YYYY-MM-DD) ----------
+  function ptParts(ms) {
+    const f = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    const o = {}; f.formatToParts(new Date(ms)).forEach(p => { o[p.type] = p.value; }); return o;
+  }
+  function dayOf(ms) { const p = ptParts(ms); return p.year + '-' + p.month + '-' + p.day; }
+  function stampOf(ms) { const p = ptParts(ms); return p.year + '-' + p.month + '-' + p.day + ' ' + p.hour + ':' + p.minute; }
+  function today(now) { return dayOf(now == null ? Date.now() : now); }
+  function addDays(day, n) { const d = new Date(day + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+  function diffDays(a, b) { return Math.round((Date.parse(b + 'T12:00:00Z') - Date.parse(a + 'T12:00:00Z')) / 864e5); }
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  function niceDay(day) { if (!day) return ''; const d = new Date(day + 'T12:00:00Z'); return DOW[d.getUTCDay()] + ' ' + MON[d.getUTCMonth()] + ' ' + d.getUTCDate(); }
+  function longDay(day) { if (!day) return ''; const d = new Date(day + 'T12:00:00Z'); return MONTHS[d.getUTCMonth()] + ' ' + d.getUTCDate() + ', ' + d.getUTCFullYear(); }
+  // old app stamps 'YYYY-MM-DD HH:MM' are PT wall time; turn into ms (good enough: PST/PDT guess by month)
+  function ptStampToMs(s) {
+    const m = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(String(s || '')); if (!m) return 0;
+    const mo = +m[1].slice(5, 7), off = (mo >= 4 && mo <= 10) ? 7 : 8;
+    return Date.parse(m[1] + 'T' + (m[2] || '12') + ':' + (m[3] || '00') + ':00Z') + off * 36e5;
+  }
+
+  // ---------- money: whole dollars only ----------
+  function whole(n) { n = Number(String(n == null ? '' : n).replace(/[$,\s]/g, '')); return isFinite(n) ? Math.round(n) : 0; }
+  function money(n) { n = whole(n); return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US'); }
+  function sum(a, f) { return (a || []).reduce((s, x) => s + whole(f ? f(x) : x), 0); }
+
+  // ---------- documents ----------
+  // doc: {type:'quote'|'invoice'|'combo', charges:[{name,desc,amt}], options:[{key,name,desc,lines:[{name,desc,amt}],deposit,rec,tier}],
+  //       credit:{label,amt}, addons:[{name,desc,amt}], payments:[{amt,tip,method,test}] }
+  function hasQuote(d) { return d.type === 'quote' || d.type === 'combo'; }
+  function hasInvoice(d) { return d.type === 'invoice' || d.type === 'combo'; }
+  function creditAmt(d) { return d.credit && whole(d.credit.amt) > 0 ? whole(d.credit.amt) : 0; }
+  function optionPrice(o) { return sum(o.lines, l => l.amt); }
+  function optionTotal(d, o) { return optionPrice(o) - (o.noCredit ? 0 : creditAmt(d)); }
+  function invoiceTotal(d) { return sum(d.charges, c => c.amt) - (d.type === 'invoice' ? creditAmt(d) : 0); }
+  function realPayments(d) { return (d.payments || []).filter(p => !p.test && !p.void); }
+  function paidAmt(d) { return sum(realPayments(d), p => p.amt); }      // tips are never in amt
+  function tipAmt(d) { return sum(realPayments(d), p => p.tip); }
+  function balance(d) { return hasInvoice(d) ? Math.max(0, invoiceTotal(d) - paidAmt(d)) : 0; }
+  function brandOf(state, d) { return (state.brands || []).find(b => b.id === d.brandId) || (state.brands || [])[0] || {}; }
+  function isKnockout(brand) { return /knockout/i.test(brand.name || '') || brand.partner === false && brand.trade === 'plumbing'; }
+  // New Era line: only on options whose balance is $1,000 or more, never on Knockout, only when the brand uses the partner
+  function partnerOptions(state, d) {
+    const b = brandOf(state, d); if (!b.partner || isKnockout(b) || !hasQuote(d)) return [];
+    return (d.options || []).filter(o => optionTotal(d, o) >= 1000).map(o => o.key);
+  }
+  function partnerLine(state, d) {
+    const ks = partnerOptions(state, d), all = (d.options || []).length;
+    if (!ks.length) return '';
+    if (ks.length === all) return NEW_ERA;
+    return (ks.length === 1 ? 'Option ' + ks[0] : 'Options ' + ks.slice(0, -1).join(', ') + ' and ' + ks[ks.length - 1]) + ': ' + NEW_ERA.charAt(0).toLowerCase() + NEW_ERA.slice(1);
+  }
+  function optionRange(d) {
+    const t = (d.options || []).map(o => optionTotal(d, o)); if (!t.length) return [0, 0];
+    return [Math.min.apply(null, t), Math.max.apply(null, t)];
+  }
+  // what the money board counts for a doc
+  function openAmount(d) {
+    if (['closed', 'superseded', 'void', 'draft-deleted'].includes(d.status)) return 0;
+    if (hasInvoice(d) && balance(d) > 0) return balance(d) + (d.type === 'combo' && !d.won ? 0 : 0);
+    if (hasQuote(d) && !d.won && d.status !== 'won') { const r = (d.options || []).find(o => o.rec) || (d.options || [])[0]; return r ? optionTotal(d, r) : 0; }
+    return 0;
+  }
+  function isOpen(d) { return openAmount(d) > 0; }
+  function isSent(d) { return !!d.sentAt; }
+  function sentDay(d) { return d.sentAt ? dayOf(d.sentAt) : ''; }
+
+  // ---------- ladder ----------
+  function stepDays(i) { return i < LADDER.length ? LADDER[i] : LADDER[LADDER.length - 1] + MONTHLY * (i - LADDER.length + 1); }
+  function ladderDates(start) { const out = []; for (let i = 0; i < MAX_STEPS; i++) out.push({ step: i, day: stepDays(i), date: addDays(start, stepDays(i)) }); return out; }
+  function first(n) { return String(n || '').trim().split(/\s+/)[0] || 'there'; }
+  function fill(t, ctx) { return String(t || '').replace(/\{(\w+)\}/g, (m, k) => ctx[k] != null && ctx[k] !== '' ? ctx[k] : '').replace(/\s+([.,!?])/g, '$1').replace(/ {2,}/g, ' ').trim(); }
+  const TOUCH = {
+    quote: [
+      'Hi {first}, just checking in on the quote. Happy to answer any questions, and no rush. {me}',
+      'Hi {first}, wanted to make sure the quote came through okay. Want me to walk you through the options? {me}',
+      'Hi {first}, the quote is good through {valid}. If anything changed or you want a different option, just text me. {me}',
+      'Hi {first}, checking back on your quote. No pressure at all, I am here when you are ready. {me}',
+      'Hi {first}, just a friendly check-in from {brand}. If you still need help, I am a text away. {me}'
+    ],
+    invoice: [
+      'Hi {first}, thank you again! Friendly reminder the invoice for {bal} is open. Zelle, Venmo or cash all work. {me}',
+      'Hi {first}, just checking in on the {bal} invoice. Let me know if you have any questions. {me}',
+      'Hi {first}, a quick reminder that {bal} is still open on your invoice. Thank you! {me}',
+      'Hi {first}, checking back on the open {bal}. If something is off on the bill, just text me and I will fix it. {me}',
+      'Hi {first}, friendly monthly reminder from {brand}: {bal} is still open. Thank you! {me}'
+    ]
+  };
+  function touchText(state, d, lead, step) {
+    const b = brandOf(state, d), kind = hasInvoice(d) && balance(d) > 0 ? 'invoice' : 'quote';
+    const arr = (state.settings && state.settings.touchTexts && state.settings.touchTexts[kind]) || TOUCH[kind];
+    const ctx = { first: first((lead && lead.name) || (d.cust && d.cust.name)), me: '- ' + ((state.me && state.me.name) || ''), brand: b.name || '',
+      valid: d.validUntil ? MON[+d.validUntil.slice(5, 7) - 1] + ' ' + (+d.validUntil.slice(8, 10)) : 'a couple of weeks', bal: money(balance(d)), no: d.no || '' };
+    if (!ctx.me || ctx.me === '- ') ctx.me = '';
+    return fill(arr[Math.min(step, arr.length - 1)], ctx);
+  }
+  function lastOutTextDay(lead) {
+    let best = ''; (lead && lead.log || []).forEach(e => { if (e.dir === 'out' && !e.test && (e.ch === 'text' || e.ch === 'touch')) { const d = dayOf(e.at); if (d > best) best = d; } }); return best;
+  }
+  // every follow-up the lead could get: doc ladder steps + lead custom touches. One per day per lead.
+  function leadAgenda(state, lead, now) {
+    const td = today(now), items = [];
+    if (!lead || lead.dnc) return [];
+    const customs = (lead.touches || []).filter(t => !t.removed && !t.done);
+    const used = new Set();
+    const docs = Object.values(state.docs || {}).filter(d => d.leadId === lead.id && isSent(d) && isOpen(d) && !d.ladderHold);
+    docs.sort((a, b) => openAmount(b) - openAmount(a));
+    docs.forEach(d => {
+      const done = (d.touches || []).filter(t => !t.test), maxDone = done.reduce((m, t) => Math.max(m, t.step), -1);
+      const steps = ladderDates(sentDay(d)).filter(s => s.step > maxDone);
+      // missed steps collapse into the latest one that is due (no backlog of texts)
+      const past = steps.filter(s => s.date <= td), fut = steps.filter(s => s.date > td);
+      const keep = (past.length ? [past[past.length - 1]] : []).concat(fut.slice(0, 10));
+      keep.forEach(s => {
+        const c = customs.find(t => t.date === s.date && !used.has(t.id));
+        if (c) used.add(c.id);
+        items.push({ leadId: lead.id, docId: d.id, step: s.step, day: s.day, date: s.date, origDate: s.date, text: c ? c.text : touchText(state, d, lead, s.step), customId: c ? c.id : '', amt: openAmount(d), kind: 'ladder' });
+      });
+    });
+    customs.filter(t => !used.has(t.id)).forEach(t => items.push({ leadId: lead.id, docId: '', step: -1, date: t.date, origDate: t.date, text: t.text, customId: t.id, amt: 0, kind: 'custom' }));
+    // never two texts a day: a lead already texted today moves to tomorrow; same-day items spread to the next free day
+    const texted = lastOutTextDay(lead);
+    items.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (b.kind === 'custom') - (a.kind === 'custom') || b.amt - a.amt);
+    // a due (past) item counts as today
+    items.forEach(it => { if (it.date < td) { it.overdue = diffDays(it.date, td); it.date = td; } });
+    const taken = new Set(); if (texted === td) taken.add(td);
+    items.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (b.kind === 'custom') - (a.kind === 'custom') || b.amt - a.amt);
+    items.forEach(it => { let d = it.date; while (taken.has(d)) d = addDays(d, 1); if (d !== it.date) it.moved = true; it.date = d; taken.add(d); });
+    items.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+    return items;
+  }
+  function nextTouchFor(state, d, now) {
+    const lead = (state.leads || {})[d.leadId]; if (!lead) return null;
+    return leadAgenda(state, lead, now).find(it => it.docId === d.id) || null;
+  }
+
+  // ---------- board ----------
+  function minsSince(ms, now) { return Math.max(0, Math.round(((now == null ? Date.now() : now) - ms) / 60000)); }
+  function waitLabel(m) { return m < 60 ? m + 'm' : m < 60 * 48 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : Math.floor(m / 1440) + 'd'; }
+  function lastIn(lead) { return (lead.log || []).filter(e => e.dir === 'in').reduce((m, e) => Math.max(m, e.at), 0); }
+  function lastOut(lead) { return (lead.log || []).filter(e => e.dir === 'out' && !e.test).reduce((m, e) => Math.max(m, e.at), 0); }
+  function board(state, now) {
+    now = now == null ? Date.now() : now; const td = today(now);
+    const leads = state.leads || {}, docs = Object.values(state.docs || {});
+    const out = { total: 0, dueToday: [], upcoming: [], drafts: [], replies: [], newLeads: [], jobs: [], open: [] };
+    docs.forEach(d => {
+      if (d.status === 'draft' && !d.sentAt && (optionPrice((d.options || [])[0] || {}) > 0 || sum(d.charges, c => c.amt) > 0)) out.drafts.push({ doc: d, amt: hasInvoice(d) ? invoiceTotal(d) : openAmount(d) });
+      if (!isSent(d) || !isOpen(d)) return;
+      const amt = openAmount(d); out.total += amt;
+      const nt = nextTouchFor(state, d, now), lead = leads[d.leadId];
+      const row = { doc: d, lead, amt, next: nt, range: hasQuote(d) && !hasInvoice(d) ? optionRange(d) : null, dnc: lead && lead.dnc };
+      out.open.push(row);
+      if (nt && nt.date <= td) out.dueToday.push(row); else out.upcoming.push(row);
+    });
+    Object.values(leads).forEach(l => {
+      (l.jobs || []).forEach(j => { if (j.amount && !j.paid && !/paid/i.test(j.pay_status || '') && !j.invoiceDoc) { out.jobs.push({ lead: l, job: j, amt: whole(j.amount) }); out.total += whole(j.amount); } });
+      const li = lastIn(l); if (li && li > lastOut(l) && !l.replyHandled) out.replies.push({ lead: l, at: li, wait: minsSince(li, now) });
+      if (!l.firstContactAt && l.created && !l.dnc && (l.stage === 'New' || !l.stage) && minsSince(l.created, now) < 60 * 24 * 14 && l.isNew) out.newLeads.push({ lead: l, wait: minsSince(l.created, now) });
+      // custom touches without a doc (migrated one-off check-ins) are due follow-ups too
+      leadAgenda(state, l, now).filter(it => it.kind === 'custom' && it.date <= td).forEach(it => out.dueToday.push({ doc: null, lead: l, amt: 0, next: it }));
+    });
+    out.booked = Object.values(leads).filter(l => l.booking && l.booking.date >= td && !l.dnc).sort((a, b) => (a.booking.date + (a.booking.time || '')) < (b.booking.date + (b.booking.time || '')) ? -1 : 1);
+    out.toCall = Object.values(leads).filter(l => !l.dnc && l.nextDate && l.nextDate <= td && !['Lost', 'Paid'].includes(l.stage) && /\b(call|ring)\b/i.test(l.nextStep || '') && !/find (a |the )?phone/i.test(l.nextStep || ''));
+    out.owed = out.open.filter(r => hasInvoice(r.doc) && balance(r.doc) > 0).reduce((s2, r) => s2 + r.amt, 0) + out.jobs.reduce((s2, r) => s2 + r.amt, 0);
+    out.quoted = out.open.filter(r => !(hasInvoice(r.doc) && balance(r.doc) > 0)).reduce((s2, r) => s2 + r.amt, 0);
+    out.quoteCount = out.open.filter(r => !(hasInvoice(r.doc) && balance(r.doc) > 0)).length;
+    out.replies.sort((a, b) => b.wait - a.wait); out.newLeads.sort((a, b) => b.wait - a.wait);
+    const owedFirst = r => r.doc && hasInvoice(r.doc) && balance(r.doc) > 0 ? 0 : r.doc ? 1 : 2; out.dueToday.sort((a, b) => owedFirst(a) - owedFirst(b) || b.amt - a.amt); out.upcoming.sort((a, b) => (a.next ? a.next.date : '9') < (b.next ? b.next.date : '9') ? -1 : 1);
+    return out;
+  }
+
+  // ---------- phone helpers ----------
+  function digits(p) { return String(p || '').replace(/\D/g, '').slice(-10); }
+  function prettyPhone(p) { const d = digits(p); return d.length === 10 ? '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6) : String(p || ''); }
+  function isMe(state, p) { const m = digits(state.me && state.me.phone); return !!m && digits(p) === m; }
+  function uid(p) { return (p || 'x') + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+
+  // ---------- migration from the old app (v2.x profile.data) ----------
+  function J(s, dflt) { try { return typeof s === 'string' ? JSON.parse(s) : (s == null ? dflt : s); } catch (e) { return dflt; } }
+  function migrate(profileData, opts) {
+    opts = opts || {}; const d = profileData || {};
+    const crm = J(d.mt_crm, {}) || {}, quotes = J(d.mt_quotes, []) || [], biz = J(d.mt_biz, {}) || {};
+    const leadsIn = Array.isArray(crm.leads) ? crm.leads : Object.values(crm.leads || {});
+    const st = blankState(opts.tenant || 'bees');
+    st.importedAt = opts.now || Date.now(); st.importedFrom = 'v2 ' + (opts.app || '');
+    const counts = { leads: 0, quotes: 0, invoices: 0, outreach: 0, touches: 0, ladders: 0, dnc: 0, jobs: 0, payouts: 0 };
+    leadsIn.forEach(l => {
+      const created = ptStampToMs(l.created) || ptStampToMs(l.updated) || st.importedAt;
+      const n = {
+        id: l.id, name: l.name || '', phone: l.phone || '', email: l.email || '', address: [l.address, l.city].filter(Boolean).join(', '),
+        source: l.source || '', trade: l.pack || 'hvac', stage: l.stage || 'New', notes: l.notes || '', need: l.need || '',
+        created, updated: l.updatedAt || ptStampToMs(l.updated) || created, nextStep: l.next_step || '', nextDate: l.next_date || '',
+        dnc: !!l.do_not_contact, dncReason: l.dnc_reason || '', touches: (l.touches || []).map(t => Object.assign({}, t)),
+        jobs: (l.jobs || []).map(j => Object.assign({}, j)), log: [], legacy: l,
+        ladder: l.ladder_start ? { start: l.ladder_start, paused: l.ladder_paused || '' } : null,
+        firstContactAt: 1, isNew: false
+      };
+      if (n.dnc) counts.dnc++; if (n.ladder) counts.ladders++; counts.touches += n.touches.length; counts.jobs += n.jobs.length;
+      st.leads[n.id] = n; counts.leads++;
+    });
+    // outreach log -> lead timeline (in/out)
+    const outr = Array.isArray(crm.outreach) ? crm.outreach : Object.values(crm.outreach || {});
+    outr.forEach(o => {
+      const l = st.leads[o.lead_id]; if (!l) return;
+      l.log.push({ at: ptStampToMs(o.sent_pt) || 0, dir: o.direction === 'in' ? 'in' : 'out', ch: o.channel || 'other', text: o.message || '', note: o.result || '', legacyId: o.id });
+      counts.outreach++;
+    });
+    Object.values(st.leads).forEach(l => {
+      l.log.sort((a, b) => a.at - b.at);
+      // the old app logged replies on the lead as ladder_paused "reply from X": count that as an open reply
+      if (l.ladder && /reply/i.test(l.ladder.paused || '')) { const at = ptStampToMs(l.ladder.paused); if (at && !l.log.some(e => e.dir === 'in' && Math.abs(e.at - at) < 6e4)) l.log.push({ at, dir: 'in', ch: 'email', text: l.ladder.paused, note: 'from old app' }); }
+    });
+    // brands
+    const seenBrand = {};
+    function brandFor(q) {
+      const b = q.biz || {}, name = b.name || (q.pack === 'plumbing' ? 'Knockout Plumbing' : "Bee's Service and AC");
+      if (seenBrand[name]) return seenBrand[name];
+      const ex = st.brands.find(x => x.name === name);
+      if (ex) { seenBrand[name] = ex.id; if (b.phone && !ex.phone) ex.phone = b.phone; return ex.id; }
+      const id = 'B-' + name.toLowerCase().replace(/[^a-z]+/g, '').slice(0, 10);
+      st.brands.push({ id, trade: q.pack || 'hvac', name, area: b.area || '', phone: b.phone || '', email: '', color: b.color || '#1f5f8b', partner: !/knockout/i.test(name) && (q.pack || 'hvac') === 'hvac' });
+      seenBrand[name] = id; return id;
+    }
+    quotes.forEach(q => {
+      const lead = st.leads[q.leadId];
+      const doc = {
+        id: 'D-' + q.id, no: q.no, type: 'quote', leadId: q.leadId || '', brandId: brandFor(q), trade: q.pack || 'hvac',
+        date: q.date || '', validUntil: q.valid_until || (q.date && q.holdDays ? addDays(q.date, q.holdDays) : ''),
+        cust: Object.assign({}, q.cust || {}), found: q.found || '', charges: [],
+        credit: whole(q.credit) > 0 && !q.noCredit ? { label: q.creditLabel || 'Credit', amt: whole(q.credit), note: q.credit_note || '' } : null,
+        options: (q.options || []).map((o, i) => ({ key: String.fromCharCode(65 + i), name: o.name || '', desc: o.desc || '', rec: !!o.rec, deposit: whole(o.deposit),
+          lines: [{ name: o.name || 'Option ' + String.fromCharCode(65 + i), desc: o.desc || '', amt: whole(o.price) + (o.upgrade ? whole(o.upgradeAmt) : 0) }], note: o.note_after || '' })),
+        addons: (q.addons || []).map(a => ({ name: a.name, desc: a.desc || '', amt: whole(a.price) })),
+        notes: (q.notes || []).slice(), pay: q.pay || '', warranty: q.warranty || '', depositNote: q.depositNote || '',
+        status: q.superseded || q.closed ? (q.superseded ? 'superseded' : 'closed') : q.won ? 'won' : q.sent ? 'sent' : 'draft',
+        won: !!q.won, chosen: q.chosen || '', sentAt: q.sent ? (q.sentAt || ptStampToMs(q.date)) : 0,
+        ladderHold: q.ladder_hold || '', supersededBy: q.superseded_by || '', created: q.created || 0, updated: q.updated || 0,
+        sends: q.sent ? [{ at: q.sentAt || ptStampToMs(q.date), to: (q.cust && q.cust.phone) || '', via: 'text', test: false, note: 'from old app' + (q.sent_note ? ': ' + q.sent_note : '') }] : [],
+        touches: [], payments: [], legacy: q
+      };
+      if (lead && !doc.cust.name) doc.cust.name = lead.name;
+      st.docs[doc.id] = doc; counts.quotes++;
+    });
+    (crm.docs || []).forEach(x => {
+      const items = x.items && x.items.length ? x.items.map(i => ({ name: i.name, desc: i.desc || '', amt: whole(i.price) })) : [{ name: x.title || 'Invoice', desc: '', amt: whole(x.total) }];
+      const lead = st.leads[x.lead_id];
+      const doc = {
+        id: 'D-' + x.id, no: x.no || x.id, type: 'invoice', leadId: x.lead_id || '', brandId: x.brand ? brandFor({ biz: { name: x.brand }, pack: x.pack }) : (st.brands[0] && st.brands[0].id),
+        trade: x.pack || 'hvac', date: String(x.ts || '').slice(0, 10), cust: lead ? { name: lead.name, phone: lead.phone, address: lead.address, email: lead.email } : {},
+        charges: items, credit: null, options: [], addons: [], notes: [],
+        status: x.paid ? 'paid' : x.sent_ts ? 'sent' : 'draft', sentAt: x.sent_ts ? ptStampToMs(x.sent_ts) : 0,
+        // the old send log is kept exactly as it was (held logs stay held: shown, not changed, not re-counted as a TEST)
+        sends: x.sent_ts ? [{ at: ptStampToMs(x.sent_ts), to: '', via: x.sent_via || 'text', test: false, n: x.sent_n || 1, note: 'from old app (kept as is)' }] : [],
+        payments: x.paid ? [{ id: 'P-' + x.id, at: ptStampToMs(x.paid_ts) || 0, amt: whole(x.received_amt) - whole(x.tip) || whole(x.total), tip: whole(x.tip), method: x.paid_via || '', ref: x.payment_ref || '', note: 'from old app' }] : [],
+        touches: [], job: x.job || '', legacy: x
+      };
+      st.docs[doc.id] = doc; counts.invoices++;
+      // a job whose invoice is migrated is counted by the invoice, not twice
+      if (lead && x.job) (lead.jobs || []).forEach(j => { if (j.id === x.job) j.invoiceDoc = doc.id; });
+    });
+    st.payouts = J(d.mt_payouts, []) || []; counts.payouts = (Array.isArray(st.payouts) ? st.payouts : Object.keys(st.payouts)).length;
+    st.legacyBiz = { packs: biz.packs || {}, reps: biz.reps || [] };
+    st.counters = { quote: 0, invoice: whole(J(d.mtf_invno, 0)) || 0, seq: J(d.mt_quote_seq, {}) || {} };
+    st.migration = { at: st.importedAt, counts };
+    return { state: st, counts };
+  }
+
+  function blankState(tenant) {
+    return {
+      v: 3, tenant: { id: tenant || 'shop', name: '' }, me: { name: '', phone: '', email: '' },
+      brands: [], leads: {}, docs: {}, pricebook: [], forms: [], inbox: [], payouts: [],
+      settings: { plan: 'local', plans: { local: '$49/mo', hosted: '$99/mo' }, requestTrades: ['hvac', 'plumbing'] },
+      counters: { quote: 0, invoice: 0 }, updated: Date.now()
+    };
+  }
+  function nextNo(state, type, brand) {
+    state.counters = state.counters || {}; const k = type === 'invoice' ? 'invoice' : 'quote';
+    state.counters[k] = (state.counters[k] || 0) + 1;
+    const pre = (brand && brand.prefix) || ((brand && brand.name) || 'Q').replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase();
+    return pre + (type === 'invoice' ? '-I' : '-Q') + String(1000 + state.counters[k]).slice(1);
+  }
+
+  // ---------- CSV (lead import) ----------
+  function parseCSV(text) {
+    const rows = []; let row = [], f = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) { if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+      else if (c === '"') q = true; else if (c === ',') { row.push(f); f = ''; } else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(f); rows.push(row); row = []; f = ''; } else f += c;
+    }
+    if (f !== '' || row.length) { row.push(f); rows.push(row); }
+    return rows.filter(r => r.some(x => String(x).trim() !== ''));
+  }
+  function csvLeads(text) {
+    const rows = parseCSV(text); if (!rows.length) return [];
+    const h = rows[0].map(x => x.trim().toLowerCase());
+    const col = re => h.findIndex(x => re.test(x));
+    const ci = { name: col(/^(full ?)?name|customer|contact/), first: col(/^first/), last: col(/^last/), phone: col(/phone|mobile|cell/), email: col(/e-?mail/), address: col(/address|street/), city: col(/^city/), source: col(/source|how/), notes: col(/note|need|message/) };
+    return rows.slice(1).map(r => {
+      const g = k => ci[k] >= 0 ? String(r[ci[k]] || '').trim() : '';
+      const name = g('name') || [g('first'), g('last')].filter(Boolean).join(' ');
+      return { name, phone: g('phone'), email: g('email'), address: [g('address'), g('city')].filter(Boolean).join(', '), source: g('source') || 'CSV import', notes: g('notes') };
+    }).filter(x => x.name || x.phone || x.email);
+  }
+
+
+  // ---------- pricing rules (Bryton's numbers; editable in More > Pricing rules) ----------
+  const RULES = { labor: 150, heaterCheck: { in: 99, out: 129 }, noHeat: { in: 129, out: 169 }, cushionPct: 20, roundTo: 10,
+    zone2: ['Tehachapi', 'Stallion Springs', 'Bear Valley Springs', 'Golden Hills', 'Taft', 'Maricopa'], partners: ['New Era (Julian)'] };
+  function rules(state) { return Object.assign({}, RULES, (state && state.settings && state.settings.rules) || {}); }
+  function zoneOf(state, addrOrLead) {
+    const o = addrOrLead || {}; if (o.zone === 2 || o.zone === 1) return o.zone;
+    const t = (typeof o === 'string' ? o : [o.address, o.city].join(' ')).toLowerCase();
+    return rules(state).zone2.some(c => c && t.includes(String(c).toLowerCase())) ? 2 : 1;
+  }
+  // clean even numbers: round up to the rule step (default $10), always an even whole dollar
+  function roundClean(n, to) { to = whole(to) || 10; n = Math.ceil(Number(n || 0) / to) * to; return n % 2 ? n + 1 : n; }
+  function laborPrice(state, hours) { return roundClean(rules(state).labor * Number(hours || 0), rules(state).roundTo); }
+  function partnerPrice(state, cost, pct) { pct = pct == null || pct === '' ? rules(state).cushionPct : Number(pct); return roundClean(whole(cost) * (1 + pct / 100), rules(state).roundTo); }
+  function zonePrice(item, zone) { return zone === 2 && whole(item.amt2) ? whole(item.amt2) : whole(item.amt); }
+
+  // ---------- price suggestions: price book + past quotes and invoices (on the phone, no AI) ----------
+  function norm(s) { return String(s || '').toLowerCase().replace(/\[[^\]]*\]/g, ' ').replace(/[^a-z0-9 ]+/g, ' ').replace(/\b(the|a|an|and|plus|with|new|only|of|for|to)\b/g, ' ').replace(/\s+/g, ' ').trim(); }
+  function sim(a, b) { const A = new Set(norm(a).split(' ').filter(Boolean)), B = new Set(norm(b).split(' ').filter(Boolean)); if (!A.size || !B.size) return 0; let n = 0; A.forEach(x => { if (B.has(x)) n++; }); return n / Math.max(A.size, B.size); }
+  // every word of what you typed (not numbers) is in the past line
+  function covers(q, line) { const Q = norm(q).split(' ').filter(w => w && !/^\d+$/.test(w)), L = new Set(norm(line).split(' ')); return Q.length >= 2 && Q.every(w => L.has(w)); }
+  function median(a) { const s = a.slice().sort((x, y) => x - y); return s.length ? s[Math.floor((s.length - 1) / 2)] : 0; }
+  function priceSuggest(state, name, zone) {
+    if (!norm(name) || norm(name).length < 3) return null;
+    const book = (state.pricebook || []).map(p => ({ p, s: sim(name, p.name) })).filter(x => x.s >= 0.5).sort((a, b) => b.s - a.s)[0];
+    const past = [];
+    Object.values(state.docs || {}).forEach(d => {
+      if (d.status === 'draft' && !d.sentAt) return;
+      (d.charges || []).concat(...(d.options || []).map(o => o.lines || [])).forEach(l => { if (whole(l.amt) > 0 && (sim(name, l.name) >= 0.6 || covers(name, l.name))) past.push(whole(l.amt)); });
+    });
+    if (!book && !past.length) return null;
+    return { book: book ? zonePrice(book.p, zone) : 0, bookName: book ? book.p.name : '', past: past.length ? median(past) : 0, pastN: past.length, low: past.length ? Math.min.apply(null, past) : 0, high: past.length ? Math.max.apply(null, past) : 0 };
+  }
+
+  // ---------- message templates in Bryton's voice (short, plain words). Fields fill from the lead and the quote. ----------
+  const TEMPLATES = {
+    quoteSend: 'Hi {first}, here is your quote from {brand}. {options_short} Any questions, just text me. {sig}',
+    invoiceSend: 'Hi {first}, here is your invoice for {bal}. {pay} Thank you! {sig}',
+    comboSend: 'Hi {first}, here is your invoice for today and your options for the rest. {options_short} Happy to go over it. {sig}',
+    booking: 'Hi {first}, you are booked for {booking_day} at {booking_time}. I will text when I am on the way. {sig}',
+    thankYou: 'Thanks again {first}, I appreciate you! If you have a minute, a quick review really helps: {review_link} {sig}',
+    missedCall: 'Hi {first}, this is {me_name} with {brand}. Sorry I missed your call. What is going on? I can usually come out same day.',
+    newLead: 'Hi {first}, {me_name} with {brand} here. Got your request{need_part}. When is a good time to take a look?',
+    onTheWay: 'Hi {first}, {me_name} here, on my way now. See you in about {eta} minutes.'
+  };
+  const TEMPLATE_NAMES = { quoteSend: 'First quote send', invoiceSend: 'Invoice send', comboSend: 'Invoice + quote send', booking: 'Booking', thankYou: 'Thank-you + review', missedCall: 'Missed call', newLead: 'New lead reply', onTheWay: 'On my way' };
+  function tpl(state, key) { const t = state.settings && state.settings.templates || {}; return t[key] || TEMPLATES[key] || ''; }
+  // fill: a sentence whose field is blank (like {review_link}) is dropped
+  function fillDrop(t, ctx) {
+    const hasSig = /\{sig\}/.test(t || ''); t = String(t || '').replace(/\s*\{sig\}\s*/g, ' ').trim();
+    return (String(t).replace(/([.!?])\s+/g, '$1\u0001').split('\u0001').filter(sen => { const ks = sen.match(/\{(\w+)\}/g) || []; return ks.every(k => { const v = ctx[k.slice(1, -1)]; return v != null && v !== ''; }) || ks.every(k => ['sig', 'need_part', 'options_short', 'pay'].includes(k.slice(1, -1))); }).join(' ')
+      .replace(/\{(\w+)\}/g, (m, k) => ctx[k] != null ? ctx[k] : '').replace(/:\s*$/, '.') + (hasSig && ctx.sig ? ' ' + ctx.sig : '')).replace(/\s+([.,!?])/g, '$1').replace(/ {2,}/g, ' ').trim();
+  }
+  function msgCtx(state, lead, d) {
+    lead = lead || {}; const b = d ? brandOf(state, d) : ((state.brands || []).find(x => x.trade === lead.trade) || (state.brands || [])[0] || {});
+    const me = (state.me && state.me.name) || '';
+    const ctx = { first: first(lead.name || (d && d.cust && d.cust.name)), name: lead.name || '', brand: b.name || '', me_name: me, sig: me ? '- ' + me : '', trade: lead.trade || '',
+      need_part: lead.need ? ' about ' + String(lead.need).toLowerCase().replace(/[.]+$/, '') : '', review_link: (b.review || (state.settings && state.settings.reviewLink) || ''), eta: '20',
+      booking_day: lead.booking && lead.booking.date ? niceDay(lead.booking.date) : '', booking_time: lead.booking && lead.booking.time ? clock(lead.booking.time) : '', pay: '', bal: '', options_short: '', valid: '' };
+    if (d) {
+      ctx.bal = money(balance(d) || invoiceTotal(d)); ctx.pay = d.pay || ''; ctx.no = d.no || '';
+      ctx.valid = d.validUntil ? MON[+d.validUntil.slice(5, 7) - 1] + ' ' + (+d.validUntil.slice(8, 10)) : '';
+      if (hasQuote(d) && (d.options || []).length) {
+        const cr = creditAmt(d);
+        ctx.options_short = d.options.length > 1 ? d.options.map(o => o.key + ' ' + money(optionTotal(d, o))).join(', ') + (cr ? ' after your ' + money(cr) + ' credit.' : '.') : 'Total ' + money(optionTotal(d, d.options[0])) + (cr ? ' after your ' + money(cr) + ' credit.' : '.');
+      }
+    }
+    return ctx;
+  }
+  function clock(t) { const m = /^(\d{1,2}):(\d{2})/.exec(t || ''); if (!m) return t || ''; let h = +m[1]; const ap = h >= 12 ? 'pm' : 'am'; h = h % 12 || 12; return h + (m[2] === '00' ? '' : ':' + m[2]) + ap; }
+  function message(state, key, lead, d) { return fillDrop(tpl(state, key), msgCtx(state, lead, d)); }
+
+  // ---------- ranked chase list: open dollars, age and last reply ----------
+  function chaseList(state, now) {
+    now = now == null ? Date.now() : now; const td = today(now), by = {};
+    Object.values(state.docs || {}).forEach(d => {
+      if (!isSent(d) || !isOpen(d)) return; const l = (state.leads || {})[d.leadId]; if (!l || l.dnc) return;
+      const x = by[l.id] = by[l.id] || { lead: l, amt: 0, owed: 0, quoted: 0, docs: [], oldest: now };
+      const a = openAmount(d); x.amt += a; if (hasInvoice(d) && balance(d) > 0) x.owed += a; else x.quoted += a; x.docs.push(d); x.oldest = Math.min(x.oldest, d.sentAt);
+    });
+    return Object.values(by).map(x => {
+      const l = x.lead, li = lastIn(l), lo = lastOut(l), age = Math.max(0, diffDays(dayOf(x.oldest), td));
+      const replied = li && li > lo, quietDays = lo ? diffDays(dayOf(lo), td) : age;
+      let score = Math.log10(x.amt + 10) * 20 + (x.owed ? 25 : 0) + Math.min(age, 45) * 0.8 + (replied ? 30 : 0) + Math.min(quietDays, 14) * 1.5 - (lastOutTextDay(l) === td ? 60 : 0) - (x.docs.every(d => d.ladderHold) ? 40 : 0);
+      const why = [(x.owed ? money(x.owed) + ' owed' : '') , (x.quoted ? money(x.quoted) + ' quoted' : ''), 'sent ' + (age === 0 ? 'today' : age + 'd ago'), replied ? 'they replied, your move' : (li ? 'last reply ' + diffDays(dayOf(li), td) + 'd ago' : 'no reply yet')].filter(Boolean).join(' · ');
+      return Object.assign(x, { score: Math.round(score), age, replied: !!replied, why });
+    }).sort((a, b) => b.score - a.score);
+  }
+
+  // ---------- call cheat sheet: 3-5 bullets readable mid-call ----------
+  function cheatSheet(state, l, now) {
+    if (!l) return [];
+    const docs = Object.values(state.docs || {}).filter(d => d.leadId === l.id && d.status !== 'superseded').sort((a, b) => (b.sentAt || b.created || 0) - (a.sentAt || a.created || 0));
+    const out = [], z = zoneOf(state, l) === 2 ? 'out of town' : '';
+    const parts = String(l.address || '').split(',').map(x => x.trim()).filter(Boolean), city = parts.length >= 2 ? parts[1] : parts[0] || '';
+    out.push({ k: 'Who', v: [l.name, city, z, l.source].filter(Boolean).map(s => String(s).trim()).join(' · ') });
+    const q = docs.find(d => hasQuote(d) && (d.options || []).length && isOpen(d)) || docs.find(d => hasQuote(d) && (d.options || []).length);
+    const what = (q && isOpen(q) && q.found) || l.need || (q && q.found) || (docs[0] && docs[0].found) || '';
+    if (what) out.push({ k: 'Problem', v: String(what).slice(0, 140) });
+    if (q) out.push({ k: 'Options', v: q.options.map(o => o.key + ' ' + String(o.name).split(/[,(]/)[0].trim() + ' ' + money(optionTotal(q, o)) + (o.rec ? ' (rec)' : '')).join(' · ') + (creditAmt(q) ? ' · after ' + money(creditAmt(q)) + ' credit' : '') + (q.validUntil ? ' · good thru ' + niceDay(q.validUntil) : '') });
+    const owed = docs.filter(d => hasInvoice(d) && balance(d) > 0).reduce((s, d) => s + balance(d), 0);
+    if (owed) out.push({ k: 'Owes', v: money(owed) });
+    const li = (l.log || []).filter(e => e.dir === 'in').pop();
+    const nxt = l.nextStep ? l.nextStep + (l.nextDate ? ' (' + niceDay(l.nextDate) + ')' : '') : (leadAgenda(state, l, now)[0] ? 'Text on ' + niceDay(leadAgenda(state, l, now)[0].date) : '');
+    if (li) out.push({ k: 'Last said', v: '"' + String(li.text).slice(0, 110) + '" ' + niceDay(dayOf(li.at)) });
+    if (nxt) out.push({ k: 'Next', v: nxt });
+    return out.slice(0, 5);
+  }
+
+  const API = { TZ, LADDER, NEW_ERA, dayOf, stampOf, today, addDays, diffDays, niceDay, longDay, ptStampToMs, whole, money, sum,
+    hasQuote, hasInvoice, creditAmt, optionPrice, optionTotal, invoiceTotal, paidAmt, tipAmt, balance, brandOf, isKnockout, partnerOptions, partnerLine,
+    optionRange, openAmount, isOpen, isSent, sentDay, stepDays, ladderDates, touchText, leadAgenda, nextTouchFor, lastOutTextDay, board, minsSince, waitLabel,
+    lastIn, lastOut, RULES, rules, zoneOf, roundClean, laborPrice, partnerPrice, zonePrice, priceSuggest, sim, TEMPLATES, TEMPLATE_NAMES, tpl, fillDrop, msgCtx, message, clock, chaseList, cheatSheet, digits, prettyPhone, isMe, uid, migrate, blankState, nextNo, parseCSV, csvLeads, fill, first, realPayments };
+  API.TOUCH = TOUCH;
+  if (typeof module !== 'undefined' && module.exports) module.exports = API; else { root.C3 = API; root.C3_TOUCH = TOUCH; }
+})(typeof self !== 'undefined' ? self : this);
