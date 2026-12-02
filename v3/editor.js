@@ -213,7 +213,7 @@
     APP.sheet('<h3>Send ' + esc(APP.typeName(d).toLowerCase()) + ' ' + esc(d.no) + '</h3><div class="muted">To ' + esc(d.cust.name) + ' · ' + esc(C.prettyPhone(d.cust.phone)) + (d.cust.email ? ' · ' + esc(d.cust.email) : '') + '</div>' +
       (prior ? '<div class="banner">Sent ' + prior + ' time' + (prior > 1 ? 's' : '') + ' before. Sending again keeps the same follow-up plan.</div>' : '') +
       '<label>Message<textarea id="sendMsg" rows="4">' + esc(msg) + '</textarea></label><div class="muted sm">The PDF is attached. Your phone\'s share sheet opens: pick Messages or Mail, then press send. The message is also copied, so paste it if it is missing.</div>' +
-      '<div class="col gap mt"><button class="btn pri big" data-act="shareGo" data-id="' + esc(d.id) + '" data-x="cust">Share PDF to ' + esc(C.first(d.cust.name)) + '</button>' +
+      '<div class="col gap mt"><button class="btn pri big" data-act="shareGo" data-id="' + esc(d.id) + '" data-x="cust">Share PDF to ' + esc(C.textWho(d)) + '</button>' +
       (l && C.preferChannel(l) === 'email' && (l.email || d.cust.email) ? '<button class="btn wide" data-act="openMail" data-id="' + esc(d.id) + '">Open Mail draft</button>' : '') +
       '<div class="row gap"><button class="btn grow" data-act="preview" data-id="' + esc(d.id) + '">Preview PDF</button><button class="btn grow" data-act="shareGo" data-id="' + esc(d.id) + '" data-x="test">Test send (to me)</button></div></div>');
   };
@@ -238,7 +238,7 @@
   APP.confirmSent = function (d, test, how, msg, kind) {
     if (test) { logSend(d, true, 'me', msg, kind); return; }
     APP.sheet('<h3>Did it go to ' + esc(C.first(d.cust.name)) + '?</h3>' + (how === 'download' ? '<div class="muted sm">The PDF was saved. Attach it in Messages or Mail.</div><div class="row gap"><button class="btn grow" data-act="openSms" data-id="' + esc(d.id) + '">Open Messages</button>' + (d.cust.email ? '<button class="btn grow" data-act="openMail" data-id="' + esc(d.id) + '">Open Mail</button>' : '') + '</div>' : '') +
-      '<div class="col gap mt"><button class="btn pri big" data-act="sentYes" data-id="' + esc(d.id) + '" data-x="' + esc(kind) + '">Yes, sent to ' + esc(C.first(d.cust.name)) + '</button><button class="btn" data-act="sentMe" data-id="' + esc(d.id) + '" data-x="' + esc(kind) + '">No, only to me (test)</button><button class="btn" data-act="closeSheet">Not sent</button></div>');
+      '<div class="col gap mt"><button class="btn pri big" data-act="sentYes" data-id="' + esc(d.id) + '" data-x="' + esc(kind) + '">Yes, sent to ' + esc(C.textWho(d)) + '</button><button class="btn" data-act="sentMe" data-id="' + esc(d.id) + '" data-x="' + esc(kind) + '">No, only to me (test)</button><button class="btn" data-act="closeSheet">Not sent</button></div>');
     APP._pendingMsg = msg;
   };
   APP.acts.openSms = ds => { const d = APP.doc(ds.id); APP.open(APP.smsHref(d.cust.phone, APP._pendingMsg || sendText(d))); };

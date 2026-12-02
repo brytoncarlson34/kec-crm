@@ -78,6 +78,23 @@
   function stepDays(i) { return i < LADDER.length ? LADDER[i] : LADDER[LADDER.length - 1] + MONTHLY * (i - LADDER.length + 1); }
   function ladderDates(start) { const out = []; for (let i = 0; i < MAX_STEPS; i++) out.push({ step: i, day: stepDays(i), date: addDays(start, stepDays(i)) }); return out; }
   function first(n) { return String(n || '').trim().split(/\s+/)[0] || 'there'; }
+  // a name like "Maria Lopez's son" is the whole name on send/text button labels; also show the phone's last 4. first() stays first-word for message bodies.
+  const REL_WORD = /^(son|daughter|wife|husband|mom|dad|mother|father|brother|sister|kid|child|parent|partner|friend|grandson|granddaughter|nephew|niece|cousin|grandchild)$/i;
+  function shortName(n) {
+    n = String(n || '').replace(/^Demo:\s*/, '').trim();
+    if (!n) return '';
+    const parts = n.split(/\s+/);
+    const i = parts.findIndex(w => /'s$/i.test(w));
+    if (i >= 0 && i + 1 < parts.length && REL_WORD.test(String(parts[i + 1] || '').replace(/[^A-Za-z]/g, ''))) return n;
+    return parts[0] || '';
+  }
+  function textWho(l) {
+    if (!l) return '';
+    const n = shortName(l.text_as || l.name || (l.cust && l.cust.name) || '');
+    const d = digits(l.phone || (l.cust && l.cust.phone) || '');
+    const last4 = d && d.length >= 4 ? d.slice(-4) : '';
+    return n && last4 ? n + ' \u00b7 ' + last4 : n;
+  }
   function fill(t, ctx) { return String(t || '').replace(/\{(\w+)\}/g, (m, k) => ctx[k] != null && ctx[k] !== '' ? ctx[k] : '').replace(/\s+([.,!?])/g, '$1').replace(/ {2,}/g, ' ').trim(); }
   const TOUCH = {
     quote: [
@@ -190,8 +207,10 @@
       const steps = ladderDates(sentDay(d)).filter(s => s.step > maxDone);
       // missed steps collapse into the latest one that is due (no backlog of texts)
       const past = steps.filter(s => s.date <= td), fut = steps.filter(s => s.date > td);
-      // queued custom one-tap touches are the plan: do not also invent a due-today auto text, and skip auto days on or before the last custom date unless a custom lands that day
-      const keep = ((past.length && !customs.length) ? [past[past.length - 1]] : []).concat(fut.slice(0, 10));
+      // queued custom one-tap touches are the plan: do not also invent a due-today auto text, and skip auto days on or before the last custom date unless a custom lands that day.
+      // a custom that is due today (or overdue) must stay on this quote's card - do not drop past auto steps that have a custom on that day (v3.0.3).
+      const dueMatched = past.filter(s => customs.some(t => t.date === s.date && !used.has(t.id)));
+      const keep = ((!customs.length && past.length) ? [past[past.length - 1]] : dueMatched).concat(fut.slice(0, 10));
       keep.forEach(s => {
         const c = customs.find(t => t.date === s.date && !used.has(t.id));
         if (customs.length && !c) return;
@@ -199,7 +218,9 @@
         items.push({ leadId: lead.id, docId: d.id, step: s.step, day: s.day, date: s.date, origDate: s.date, text: c ? c.text : touchText(state, d, lead, s.step), customId: c ? c.id : '', amt: openAmount(d), kind: 'ladder' });
       });
     });
-    customs.filter(t => !used.has(t.id)).forEach(t => items.push({ leadId: lead.id, docId: '', step: -1, date: t.date, origDate: t.date, text: t.text, customId: t.id, amt: 0, kind: 'custom' }));
+    // leftover customs (dates that are not auto-ladder days) still belong on the lead's open sent quote, so the Coming up / due-today card can show "Next text …"
+    const primary = docs[0];
+    customs.filter(t => !used.has(t.id)).forEach(t => items.push({ leadId: lead.id, docId: primary ? primary.id : '', step: -1, date: t.date, origDate: t.date, text: t.text, customId: t.id, amt: primary ? openAmount(primary) : 0, kind: 'custom' }));
     // never two texts a day: a lead already texted today moves to tomorrow; same-day items spread to the next free day
     const texted = lastOutMsgDay(lead);
     items.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (b.kind === 'custom') - (a.kind === 'custom') || b.amt - a.amt);
@@ -249,7 +270,7 @@
       });
       const li = lastIn(l); if (awaitingReply(l, now)) out.replies.push({ lead: l, at: li, wait: minsSince(li, now) });
       if (!l.firstContactAt && l.created && !l.dnc && (l.stage === 'New' || !l.stage) && minsSince(l.created, now) < 60 * 24 * 14 && l.isNew) out.newLeads.push({ lead: l, wait: minsSince(l.created, now) });
-      leadAgenda(state, l, now).filter(it => it.kind === 'custom' && it.date <= td).forEach(it => out.dueToday.push({ doc: null, lead: l, amt: 0, next: it }));
+      leadAgenda(state, l, now).filter(it => it.kind === 'custom' && it.date <= td && !it.docId).forEach(it => out.dueToday.push({ doc: null, lead: l, amt: 0, next: it }));
       bookingsAhead(l, now).forEach(bk => out.booked.push({ lead: l, booking: bk, id: l.id, name: l.name }));
     });
     out.booked.sort((a, b) => (a.booking.date + (a.booking.time || '')) < (b.booking.date + (b.booking.time || '')) ? -1 : 1);
@@ -436,7 +457,7 @@
         d.supersededBy = d.supersededBy || cur.no;
       });
     });
-    state.appVer = '3.0.2';
+    state.appVer = '3.0.3';
     return state;
   }
 
@@ -592,7 +613,7 @@
     hasQuote, hasInvoice, creditAmt, optionPrice, optionTotal, invoiceTotal, paidAmt, tipAmt, balance, brandOf, isKnockout, partnerOptions, partnerLine,
     optionRange, openAmount, isOpen, isSent, sentDay, stepDays, ladderDates, touchText, leadAgenda, nextTouchFor, lastOutTextDay, lastOutMsgDay, board, minsSince, waitLabel,
     lastIn, lastOut, RULES, rules, zoneOf, roundClean, laborPrice, partnerPrice, zonePrice, priceSuggest, sim, TEMPLATES, TEMPLATE_NAMES, tpl, fillDrop, msgCtx, message, clock, chaseList, cheatSheet, digits, prettyPhone, isMe, uid, migrate, blankState, nextNo, parseCSV, csvLeads, fill, first, realPayments,
-    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust };
+    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust, shortName, textWho };
   API.TOUCH = TOUCH;
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else { root.C3 = API; root.C3_TOUCH = TOUCH; }
 })(typeof self !== 'undefined' ? self : this);
