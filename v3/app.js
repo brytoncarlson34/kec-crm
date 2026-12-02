@@ -99,7 +99,7 @@
     const label = d ? typeName(d) + ' ' + esc(d.no) + ' · ' + (n.step >= 0 ? 'Day ' + n.day + ' text' : 'Queued text') + (n.overdue ? ' (was due ' + esc(C.niceDay(n.origDate)) + ')' : '') : 'Queued text';
     const ch = C.preferChannel(l), verb = ch === 'email' ? 'Email' : 'Text';
     return '<div class="card touch"><div class="row"><div class="grow" data-act="go" data-v="lead" data-id="' + esc(l.id) + '"><b>' + esc(l.name) + '</b><div class="muted">' + label + '</div></div>' + (d ? '<div class="amt">' + rowAmt(r) + '</div>' : '') + '</div>' +
-      '<div class="tt">' + esc(n.text) + '</div><div class="row gap"><button class="btn pri grow" data-act="sendTouch" data-lead="' + esc(l.id) + '" data-doc="' + esc(n.docId) + '" data-step="' + n.step + '" data-cid="' + esc(n.customId) + '">' + verb + ' ' + esc(C.first(l.name)) + '</button>' +
+      '<div class="tt">' + esc(n.text) + '</div><div class="row gap"><button class="btn pri grow" data-act="sendTouch" data-lead="' + esc(l.id) + '" data-doc="' + esc(n.docId) + '" data-step="' + n.step + '" data-cid="' + esc(n.customId) + '">' + verb + ' ' + esc(C.textWho(l)) + '</button>' +
       (d ? '<button class="btn" data-act="resend" data-id="' + esc(d.id) + '">Send PDF again</button>' : '') + '</div></div>';
   }
   // one tap: opens Messages with the text from Bryton's phone, logs it, marks the touch done
