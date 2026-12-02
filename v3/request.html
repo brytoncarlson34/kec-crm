@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Request service</title>
+<style>
+body{margin:0;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;background:#f4f5f7;color:#14171f}
+.wrap{max-width:520px;margin:0 auto;padding:18px}.hd{background:var(--c,#14213d);color:#fff;padding:22px 18px}.hd h1{margin:0;font-size:24px}.hd div{opacity:.85;font-size:14px}
+label{display:block;font-weight:600;font-size:14px;margin:12px 0 4px}input,textarea{width:100%;box-sizing:border-box;font:16px inherit;font-family:inherit;padding:12px;border:1px solid #d0d5dd;border-radius:10px}
+button{width:100%;margin-top:16px;min-height:52px;border:0;border-radius:12px;background:var(--c,#14213d);color:#fff;font:700 17px inherit;font-family:inherit}
+.ok{background:#e3f4e8;border-radius:12px;padding:16px;margin-top:16px}.muted{color:#667085;font-size:13px}.err{color:#c62828}
+</style></head><body>
+<div class="hd" id="hd"><h1 id="bn">Request service</h1><div id="ba"></div></div>
+<div class="wrap"><form id="f">
+<label for="n">Your name</label><input id="n" autocomplete="name" required>
+<label for="p">Phone</label><input id="p" type="tel" autocomplete="tel" required>
+<label for="a">Address</label><input id="a" autocomplete="street-address">
+<label for="w">What do you need?</label><textarea id="w" rows="3" placeholder="No heat, leak, quote for a new system..."></textarea>
+<label for="t">Best time to reach you</label><input id="t" placeholder="Today after 3pm">
+<button type="submit">Send request</button><div class="muted" id="how"></div>
+</form><div id="done" class="ok" hidden></div></div>
+<script>
+(function(){
+  var info={};try{var m=/#r=([A-Za-z0-9_-]+)/.exec(location.hash);info=JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g,'+').replace(/_/g,'/')))));}catch(e){}
+  var $=function(i){return document.getElementById(i)};
+  if(info.n){$('bn').textContent=info.n;document.title='Request service from '+info.n;}
+  $('ba').textContent=[info.tr?info.tr.charAt(0).toUpperCase()+info.tr.slice(1):'',info.a,info.p].filter(Boolean).join(' · ');
+  if(info.c)document.documentElement.style.setProperty('--c',info.c);
+  $('how').textContent=info.u?'Your request goes straight to '+(info.n||'us')+'.':'Your phone will open a text to '+(info.n||'us')+' with your request. Just press send.';
+  $('f').onsubmit=function(e){
+    e.preventDefault();
+    var it={name:$('n').value.trim(),phone:$('p').value.trim(),address:$('a').value.trim(),need:$('w').value.trim(),best:$('t').value.trim(),trade:info.tr||''};
+    var body='Service request'+(info.tr?' ('+info.tr+')':'')+': '+it.name+', '+it.phone+(it.address?', '+it.address:'')+(it.need?'. Need: '+it.need:'')+(it.best?'. Best time: '+it.best:'');
+    function done(msg){$('f').hidden=true;$('done').hidden=false;$('done').textContent=msg;window.REQ_DONE=it;}
+    var sms=function(){var d=String(info.p||'').replace(/\D/g,'').slice(-10);if(d.length===10){window.REQ_SMS='sms:+1'+d+'?&body='+encodeURIComponent(body);if(!window.REQ_TEST)location.href=window.REQ_SMS;done('Thanks! Press send in your text app and we will get right back to you.');}else done('Thanks! Please call or text us to finish your request.');};
+    if(info.u&&info.t){fetch(info.u,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'lead',tenant:info.t,item:it})}).then(function(r){return r.json()}).then(function(j){if(j&&j.ok)done('Thanks, '+(it.name.split(' ')[0]||'')+'! We got your request and will reach out soon.');else sms();}).catch(sms);}
+    else sms();
+  };
+})();
+</script></body></html>

@@ -1,0 +1,356 @@
+/* More: business, price book, lead capture (request link + QR + CSV), forms (builder + upload), data (export, old app import, sync), first run. */
+(function () {
+  'use strict';
+  const APP = window.APP, C = window.C3, esc = APP.esc, $ = APP.$, $$ = APP.$$;
+  const b64 = s => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const unb64 = s => decodeURIComponent(escape(atob(String(s).replace(/-/g, '+').replace(/_/g, '/'))));
+  APP.b64 = b64; APP.unb64 = unb64;
+
+  APP.views.more = function () {
+    const s = APP.S;
+    const item = (v, t, sub) => '<div class="card row" data-act="go" data-v="' + v + '"><div class="grow"><b>' + t + '</b><div class="muted sm">' + sub + '</div></div><span>›</span></div>';
+    return '<h2>More</h2>' + item('capture', 'Get leads', 'Request form link and QR per trade, CSV import') + item('pricebook', 'Price book', s.pricebook.length + ' items, starred favorites, good / better / best sets') +
+      item('rules', 'Pricing rules', esc(C.money(C.rules(s).labor)) + '/hr · heater check ' + C.money(C.rules(s).heaterCheck.in) + '/' + C.money(C.rules(s).heaterCheck.out) + ' · partner +' + C.rules(s).cushionPct + '%') + item('templates', 'Message templates', 'Quote send, follow-ups, booking, thank-you, missed call') + item('forms', 'Forms', (s.forms || []).length + ' forms. Build one or upload a PDF or photo') + item('settings', 'Business and me', s.brands.map(b => esc(b.name)).join(', ')) +
+      item('data', 'Your data', 'Stored on this phone. Export, restore, sync') +
+      '<div class="muted sm mt">KEG CRM v' + esc(window.C3_VERSION || '') + ' · Shop: ' + esc(s.tenant.name || s.tenant.id) + '</div>';
+  };
+
+  // ---------- business + me ----------
+  APP.views.settings = function () {
+    const s = APP.S;
+    return '<button class="back" data-act="go" data-v="more">‹ More</button><h2>Business and me</h2><div class="card"><div class="k">You</div><label>Your name<input data-me="name" value="' + esc(s.me.name) + '"></label><label>Your own cell <span class="muted sm">(sends to this number are logged as TEST)</span><input data-me="phone" type="tel" value="' + esc(s.me.phone) + '"></label><label>Your email<input data-me="email" value="' + esc(s.me.email) + '"></label></div>' +
+      s.brands.map((b, i) => '<div class="card"><div class="k">Brand ' + (i + 1) + ' · ' + esc(b.trade) + '</div>' + [['name', 'Name'], ['area', 'Area'], ['phone', 'Phone'], ['email', 'Email'], ['pay', 'How to pay'], ['prefix', 'Number prefix']].map(([k, t]) => '<label>' + t + '<input data-br="' + i + '" data-k="' + k + '" value="' + esc(b[k] || '') + '"></label>').join('') +
+        (/knockout/i.test(b.name) ? '<div class="muted sm">No partner line on Knockout.</div>' : '<label class="row gap"><input type="checkbox" data-br="' + i + '" data-k="partner"' + (b.partner ? ' checked' : '') + '> Show the New Era partner line on options of $1,000 or more</label>') + '</div>').join('') +
+      '<button class="btn" data-act="addBrand">+ Brand / trade</button>' +
+      '<div class="card mt"><div class="k">Plan <span class="muted sm">(placeholder, nothing is charged)</span></div><div>Local: ' + esc(s.settings.plans.local) + ' · Hosted sync: ' + esc(s.settings.plans.hosted) + '</div></div>';
+  };
+  document.addEventListener('input', e => {
+    const t = e.target; if (APP.view !== 'settings') return;
+    if (t.dataset.me) APP.S.me[t.dataset.me] = t.value.trim();
+    else if (t.dataset.br != null) { const b = APP.S.brands[+t.dataset.br]; b[t.dataset.k] = t.type === 'checkbox' ? t.checked : t.value; if (/knockout/i.test(b.name)) b.partner = false; }
+    else return; clearTimeout(APP._ss); APP._ss = setTimeout(() => APP.save(), 300);
+  });
+  document.addEventListener('change', e => { if (APP.view === 'settings' && e.target.type === 'checkbox') { const b = APP.S.brands[+e.target.dataset.br]; b.partner = e.target.checked && !/knockout/i.test(b.name); APP.save(); } });
+  APP.acts.addBrand = function () {
+    const tr = prompt('Trade (hvac, plumbing, electrical, roofing, solar, landscaping, cleaning, pest, pool, handyman...)', 'electrical'); if (!tr) return;
+    APP.S.brands.push({ id: C.uid('B'), trade: tr.toLowerCase().trim(), name: 'New brand', area: '', phone: '', email: '', partner: false }); APP.save(); APP.render();
+  };
+
+  // ---------- price book ----------
+  APP.views.pricebook = function () {
+    const tr = APP.pbTrade || 'all', items = APP.S.pricebook.filter(p => tr === 'all' || p.trade === tr);
+    const trades = Array.from(new Set(APP.S.pricebook.map(p => p.trade).concat(APP.S.brands.map(b => b.trade))));
+    return '<button class="back" data-act="go" data-v="more">‹ More</button><div class="bar"><h2 class="grow">Price book</h2><button class="btn pri" data-act="pbEdit">+ Item</button></div><div class="chips">' + ['all'].concat(trades).map(t => '<button class="chip' + (tr === t ? ' on' : '') + '" data-act="pbTrade" data-x="' + esc(t) + '">' + esc(t) + '</button>').join('') + '</div>' +
+      '<div class="muted sm">Tap ★ to star a favorite. Put [brackets] in a name to fill in the blank. Give items the same set and a Good, Better or Best tier for a 3-option quote in one tap.</div>' +
+      items.map(p => '<div class="card row"><button class="star' + (p.star ? ' on' : '') + '" data-act="pbStar" data-id="' + esc(p.id) + '">★</button><div class="grow" data-act="pbEdit" data-id="' + esc(p.id) + '"><b>' + esc(p.name) + '</b><div class="muted sm">' + esc([p.trade, p.set ? p.set + ' · ' + (p.tier || '') : '', p.desc].filter(Boolean).join(' · ')) + '</div></div><div class="amt">' + C.money(p.amt) + '</div></div>').join('');
+  };
+  APP.acts.pbTrade = d => { APP.pbTrade = d.x; APP.render(); };
+  APP.acts.pbStar = d => { const p = APP.S.pricebook.find(x => x.id === d.id); p.star = !p.star; APP.save(); APP.render(); };
+  APP.acts.pbEdit = function (ds) {
+    const p = ds.id ? APP.S.pricebook.find(x => x.id === ds.id) : { id: '', trade: (APP.S.brands[0] || {}).trade || 'hvac', name: '', desc: '', amt: '', set: '', tier: '', deposit: '' };
+    APP.sheet('<h3>' + (ds.id ? 'Edit item' : 'New item') + '</h3>' + [['name', 'Name'], ['desc', 'Description'], ['amt', 'Price $'], ['trade', 'Trade'], ['set', 'Set (for good/better/best)'], ['deposit', 'Deposit $']].map(([k, t]) => '<label>' + t + '<input data-pb="' + k + '" value="' + esc(p[k] == null ? '' : p[k]) + '"' + (k === 'amt' || k === 'deposit' ? ' inputmode="numeric"' : '') + '></label>').join('') +
+      '<label>Tier<select data-pb="tier">' + ['', 'Good', 'Better', 'Best'].map(t => '<option' + (p.tier === t ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label><label>Kind<select data-pb="kind">' + [['', 'Charge or option'], ['diagnostic', 'Diagnostic / trip (goes on the invoice part)']].map(([v, t]) => '<option value="' + v + '"' + ((p.kind || '') === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+      '<div class="row gap mt"><button class="btn pri grow" data-act="pbSave" data-id="' + esc(p.id) + '">Save</button>' + (ds.id ? '<button class="btn" data-act="pbDel" data-id="' + esc(p.id) + '">Delete</button>' : '') + '</div>');
+  };
+  APP.acts.pbSave = function (ds) {
+    let p = ds.id ? APP.S.pricebook.find(x => x.id === ds.id) : null; if (!p) { p = { id: C.uid('PB') }; APP.S.pricebook.push(p); }
+    $$('.sheet-card [data-pb]').forEach(i => { p[i.dataset.pb] = (i.dataset.pb === 'amt' || i.dataset.pb === 'deposit') ? C.whole(i.value) : i.value.trim(); });
+    APP.save(); APP.closeSheet(); APP.render();
+  };
+  APP.acts.pbDel = d => { if (!confirm('Delete this item?')) return; APP.S.pricebook = APP.S.pricebook.filter(x => x.id !== d.id); APP.save(); APP.closeSheet(); APP.render(); };
+
+  // ---------- lead capture: per-trade request form link + QR, CSV import ----------
+  APP.requestLink = function (b) {
+    const sync = STORE.Hosted.cfg();
+    const info = { n: b.name, p: b.phone, e: b.email || '', a: b.area || '', tr: b.trade, c: b.color || '', t: APP.S.tenant.id, u: sync && sync.url ? sync.url : '' };
+    return location.origin + location.pathname.replace(/[^/]*$/, '') + 'request.html#r=' + b64(JSON.stringify(info));
+  };
+  APP.views.capture = function () {
+    let h = '<button class="back" data-act="go" data-v="more">‹ More</button><h2>Get leads</h2><div class="muted sm">Share a request link or QR on your truck, flyers, Google profile or Facebook. Requests come to your phone as a text' + (STORE.Hosted.on() ? ' and land here as new leads' : '') + '. The new-lead timer starts when they land.</div>';
+    APP.S.brands.forEach((b, i) => {
+      const link = APP.requestLink(b);
+      h += '<div class="card"><div class="k">' + esc(b.name) + ' · ' + esc(b.trade) + '</div><div class="qr" id="qr' + i + '"></div><input readonly value="' + esc(link) + '" class="mono"><div class="row gap"><button class="btn grow" data-act="copyLink" data-x="' + esc(link) + '">Copy link</button><a class="btn grow" href="' + esc(link) + '" target="_blank" rel="noopener">Open form</a></div></div>';
+    });
+    h += '<div class="card"><div class="k">Import leads from a CSV</div><div class="muted sm">Any spreadsheet with name, phone, email or address columns. Duplicates (same phone or email) are skipped.</div><input type="file" id="csvFile" accept=".csv,text/csv"><div id="csvOut"></div></div>';
+    APP.after = () => {
+      APP.S.brands.forEach((b, i) => { try { const q = qrcode(0, 'M'); q.addData(APP.requestLink(b)); q.make(); $('#qr' + i).innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); } catch (e) { $('#qr' + i).textContent = 'QR unavailable'; } });
+      $('#csvFile').onchange = async e => { const f = e.target.files[0]; if (!f) return; APP.csvRows = C.csvLeads(await f.text()); const s = APP.csvSplit(APP.csvRows); $('#csvOut').innerHTML = '<div class="mt">' + s.add.length + ' new, ' + s.dup.length + ' already here.</div>' + (s.add.length ? '<button class="btn pri wide mt" data-act="csvGo">Add ' + s.add.length + ' leads</button>' : ''); };
+    };
+    return h;
+  };
+  APP.csvSplit = function (rows) {
+    const ph = new Set(APP.leadsList().map(l => C.digits(l.phone)).filter(x => x.length === 10)), em = new Set(APP.leadsList().map(l => (l.email || '').toLowerCase()).filter(Boolean));
+    const add = [], dup = [];
+    rows.forEach(r => { const d = C.digits(r.phone), e = (r.email || '').toLowerCase(); if ((d.length === 10 && ph.has(d)) || (e && em.has(e))) dup.push(r); else { add.push(r); if (d) ph.add(d); if (e) em.add(e); } });
+    return { add, dup };
+  };
+  APP.acts.csvGo = function () { const s = APP.csvSplit(APP.csvRows || []); s.add.forEach(r => APP.newLead({ name: r.name, phone: C.prettyPhone(r.phone), email: r.email, address: r.address, source: r.source, notes: r.notes, isNew: false })); APP.save(); APP.toast('Added ' + s.add.length + ' leads.'); APP.go('leads'); };
+  APP.acts.copyLink = async d => { try { await navigator.clipboard.writeText(d.x); APP.toast('Link copied.'); } catch (e) { APP.toast('Copy failed. Press and hold the link.'); } };
+
+  // ---------- forms: build one, or upload a PDF/photo and place fill-in fields on it ----------
+  APP.views.forms = function () {
+    return '<button class="back" data-act="go" data-v="more">‹ More</button><div class="bar"><h2 class="grow">Forms</h2></div><div class="row gap"><button class="btn pri grow" data-act="formNew">+ Build a form</button><label class="btn grow">Upload PDF or photo<input type="file" id="formUp" accept="application/pdf,image/*" class="hide"></label></div>' +
+      '<div class="muted sm mt">Uploaded forms: tap the page to drop a field where the customer or you fill in. Fill it on the job and share it as a PDF.</div>' +
+      ((APP.S.forms || []).map(f => '<div class="card row"><div class="grow" data-act="go" data-v="formfill" data-id="' + esc(f.id) + '"><b>' + esc(f.name) + '</b><div class="muted sm">' + (f.pages ? f.pages.length + ' page' + (f.pages.length > 1 ? 's' : '') + ' · ' : '') + f.fields.length + ' fields</div></div><button class="btn sm" data-act="formEdit" data-id="' + esc(f.id) + '">Edit</button></div>').join('') || '<div class="empty">No forms yet.</div>');
+  };
+  document.addEventListener('change', async e => {
+    if (e.target.id !== 'formUp') return; const f = e.target.files[0]; if (!f) return;
+    APP.toast('Reading ' + f.name + '...');
+    try { const pages = await APP.fileToPages(f); const form = { id: C.uid('F'), name: f.name.replace(/\.[^.]+$/, ''), pages: [], fields: [], created: APP.now() };
+      for (let i = 0; i < pages.length; i++) { const k = 'form:' + APP.S.tenant.id + ':' + form.id + ':' + i; await STORE.fput(k, pages[i].url); form.pages.push({ key: k, w: pages[i].w, h: pages[i].h }); }
+      APP.S.forms.push(form); APP.save(); APP.formPage = 0; APP.go('formedit', form.id);
+    } catch (err) { APP.toast('Could not read that file: ' + err.message); }
+  });
+  APP.fileToPages = async function (file) {
+    if (/pdf/.test(file.type) || /\.pdf$/i.test(file.name)) {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdfjs.worker.min.js';
+      const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise, out = [];
+      for (let i = 1; i <= Math.min(pdf.numPages, 10); i++) { const pg = await pdf.getPage(i), vp = pg.getViewport({ scale: 1.6 }), cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height; await pg.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise; out.push({ url: cv.toDataURL('image/jpeg', 0.85), w: vp.width, h: vp.height }); }
+      return out;
+    }
+    const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const sc = Math.min(1, 1600 / Math.max(img.width, img.height)), cv = document.createElement('canvas'); cv.width = img.width * sc; cv.height = img.height * sc; cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    return [{ url: cv.toDataURL('image/jpeg', 0.85), w: cv.width, h: cv.height }];
+  };
+  APP.acts.formNew = function () {
+    const f = { id: C.uid('F'), name: 'New form', pages: null, fields: [{ id: 'f1', label: 'Customer name', type: 'text' }, { id: 'f2', label: 'Address', type: 'text' }, { id: 'f3', label: 'Work done', type: 'long' }, { id: 'f4', label: 'Customer signature', type: 'sign' }, { id: 'f5', label: 'Date', type: 'date' }], created: APP.now() };
+    APP.S.forms.push(f); APP.save(); APP.go('formedit', f.id);
+  };
+  APP.acts.formEdit = d => APP.go('formedit', d.id);
+  APP.views.formedit = function (id) {
+    const f = (APP.S.forms || []).find(x => x.id === id); if (!f) return '<div class="empty">Not found.</div>';
+    let h = '<button class="back" data-act="go" data-v="forms">‹ Forms</button><input id="fmName" class="h2in" value="' + esc(f.name) + '">';
+    if (f.pages) {
+      const pi = APP.formPage || 0;
+      h += '<div class="muted sm">Tap the page where a field goes.</div>' + (f.pages.length > 1 ? '<div class="chips">' + f.pages.map((p, i) => '<button class="chip' + (i === pi ? ' on' : '') + '" data-act="fmPage" data-x="' + i + '">Page ' + (i + 1) + '</button>').join('') + '</div>' : '') +
+        '<div class="fpage" id="fpage" data-id="' + esc(f.id) + '"><img id="fimg" alt="form page">' + f.fields.filter(x => x.page === pi).map(x => '<div class="fbox" style="left:' + (x.x * 100) + '%;top:' + (x.y * 100) + '%;width:' + (x.w * 100) + '%" data-act="fmField" data-id="' + esc(x.id) + '">' + esc(x.label) + '</div>').join('') + '</div>';
+      APP.after = async () => { $('#fimg').src = await STORE.fget(f.pages[pi].key); $('#fpage').onclick = ev => { if (ev.target.closest('.fbox')) return; const r = ev.currentTarget.getBoundingClientRect(); APP.fmDrop(f, pi, (ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height); }; };
+    }
+    h += '<h3 class="sec">Fields</h3>' + f.fields.map(x => '<div class="card row"><div class="grow" data-act="fmField" data-id="' + esc(x.id) + '"><b>' + esc(x.label) + '</b> <span class="muted sm">' + esc(x.type) + (f.pages ? ' · page ' + ((x.page || 0) + 1) : '') + '</span></div></div>').join('');
+    if (!f.pages) h += '<button class="btn" data-act="fmAdd">+ Field</button>';
+    h += '<div class="row gap mt"><button class="btn pri grow" data-act="go" data-v="formfill" data-id="' + esc(f.id) + '">Fill it out</button><button class="btn" data-act="fmDel" data-id="' + esc(f.id) + '">Delete form</button></div>';
+    return h;
+  };
+  APP.tabOf.formedit = 'more';
+  document.addEventListener('input', e => { if (e.target.id === 'fmName') { const f = APP.S.forms.find(x => x.id === APP.arg); f.name = e.target.value; clearTimeout(APP._fs); APP._fs = setTimeout(() => APP.save(), 300); } });
+  APP.acts.fmPage = d => { APP.formPage = +d.x; APP.render(); };
+  APP.fmDrop = function (f, page, x, y) {
+    APP.fieldSheet(f, { id: C.uid('fd'), label: '', type: 'text', page, x: Math.max(0, Math.min(0.95, x)), y: Math.max(0, Math.min(0.97, y - 0.012)), w: 0.3 }, true);
+  };
+  APP.acts.fmAdd = () => { const f = APP.S.forms.find(x => x.id === APP.arg); APP.fieldSheet(f, { id: C.uid('fd'), label: '', type: 'text' }, true); };
+  APP.acts.fmField = d => { const f = APP.S.forms.find(x => x.id === APP.arg); APP.fieldSheet(f, f.fields.find(x => x.id === d.id), false); };
+  APP.fieldSheet = function (f, fd, isNew) {
+    APP.sheet('<h3>' + (isNew ? 'New field' : 'Field') + '</h3><label>Label<input id="fdL" value="' + esc(fd.label) + '" placeholder="Customer name"></label><label>Type<select id="fdT">' + [['text', 'Text'], ['long', 'Long text'], ['date', 'Date'], ['check', 'Checkbox'], ['sign', 'Signature line'], ['money', 'Dollar amount']].map(([v, t]) => '<option value="' + v + '"' + (fd.type === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+      (fd.page != null ? '<label>Width<input id="fdW" type="range" min="5" max="90" value="' + Math.round((fd.w || 0.3) * 100) + '"></label>' : '') + '<div class="row gap mt"><button class="btn pri grow" id="fdOk">Save</button>' + (isNew ? '' : '<button class="btn" id="fdDel">Remove</button>') + '</div>', c => {
+      $('#fdL').focus();
+      $('#fdOk').onclick = () => { fd.label = $('#fdL').value.trim() || 'Field'; fd.type = $('#fdT').value; if ($('#fdW')) fd.w = +$('#fdW').value / 100; if (isNew) f.fields.push(fd); APP.save(); APP.closeSheet(); APP.render(); };
+      if ($('#fdDel')) $('#fdDel').onclick = () => { f.fields = f.fields.filter(x => x !== fd); APP.save(); APP.closeSheet(); APP.render(); };
+    });
+  };
+  APP.acts.fmDel = d => { if (!confirm('Delete this form?')) return; APP.S.forms = APP.S.forms.filter(x => x.id !== d.id); APP.save(); APP.go('forms'); };
+  APP.views.formfill = function (id) {
+    const f = (APP.S.forms || []).find(x => x.id === id); if (!f) return '<div class="empty">Not found.</div>';
+    const inp = x => x.type === 'check' ? '<input type="checkbox" data-ff="' + esc(x.id) + '">' : x.type === 'long' ? '<textarea rows="3" data-ff="' + esc(x.id) + '"></textarea>' : '<input data-ff="' + esc(x.id) + '"' + (x.type === 'date' ? ' type="date"' : x.type === 'money' ? ' inputmode="numeric"' : '') + (x.type === 'sign' ? ' placeholder="Type full name to sign" class="sig"' : '') + '>';
+    let h = '<button class="back" data-act="go" data-v="forms">‹ Forms</button><h2>' + esc(f.name) + '</h2><label>For lead<select id="ffLead"><option value="">(none)</option>' + APP.leadsList().sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 200).map(l => '<option value="' + esc(l.id) + '">' + esc(l.name) + '</option>').join('') + '</select></label>';
+    h += f.fields.map(x => '<label>' + esc(x.label) + (f.pages ? ' <span class="muted sm">p' + ((x.page || 0) + 1) + '</span>' : '') + inp(x) + '</label>').join('');
+    h += '<div class="row gap mt"><button class="btn grow" data-act="ffPdf" data-id="' + esc(f.id) + '" data-x="preview">Preview PDF</button><button class="btn pri grow" data-act="ffPdf" data-id="' + esc(f.id) + '">Share PDF</button></div>';
+    return h;
+  };
+  APP.formPdf = async function (f, vals) {
+    const { jsPDF } = window.jspdf; let pdf;
+    if (f.pages) {
+      for (let i = 0; i < f.pages.length; i++) {
+        const p = f.pages[i], w = 612, h = Math.round(612 * p.h / p.w);
+        if (!pdf) pdf = new jsPDF({ unit: 'pt', format: [w, h] }); else pdf.addPage([w, h]);
+        pdf.addImage(await STORE.fget(p.key), 'JPEG', 0, 0, w, h);
+        pdf.setFont('helvetica', 'normal'); pdf.setTextColor(10, 40, 120);
+        f.fields.filter(x => (x.page || 0) === i).forEach(x => { const v = vals[x.id]; if (v === '' || v == null || v === false) return; const fs = Math.max(8, Math.min(14, h * 0.016)); pdf.setFontSize(x.type === 'sign' ? fs + 2 : fs); if (x.type === 'sign') pdf.setFont('helvetica', 'oblique'); pdf.text(x.type === 'check' ? 'X' : x.type === 'money' ? C.money(v) : String(v), x.x * w + 2, x.y * h + fs, { maxWidth: x.w * w }); pdf.setFont('helvetica', 'normal'); });
+      }
+    } else {
+      pdf = new jsPDF({ unit: 'pt', format: 'letter' }); let y = 60; const b = APP.S.brands[0] || {};
+      pdf.setFont('helvetica', 'bold'); pdf.setFontSize(17); pdf.text(b.name || '', 50, y); y += 18; pdf.setFontSize(12); pdf.text(f.name, 50, y); y += 26;
+      f.fields.forEach(x => { const v = vals[x.id]; pdf.setFont('helvetica', 'bold'); pdf.setFontSize(9); pdf.setTextColor(90); pdf.text(x.label, 50, y); y += 13; pdf.setTextColor(17); pdf.setFont('helvetica', x.type === 'sign' ? 'oblique' : 'normal'); pdf.setFontSize(11);
+        const lines = pdf.splitTextToSize(x.type === 'check' ? (v ? 'Yes' : 'No') : x.type === 'money' ? C.money(v) : String(v || ' '), 510); pdf.text(lines, 50, y); y += lines.length * 14 + 4; pdf.setDrawColor(200); pdf.line(50, y - 10, 562, y - 10); y += 8; if (y > 730) { pdf.addPage(); y = 60; } });
+    }
+    return pdf.output('blob');
+  };
+  APP.acts.ffPdf = async function (ds) {
+    const f = APP.S.forms.find(x => x.id === ds.id), vals = {}; $$('[data-ff]').forEach(i => { vals[i.dataset.ff] = i.type === 'checkbox' ? i.checked : i.value; });
+    const blob = await APP.formPdf(f, vals), file = new File([blob], f.name.replace(/[^A-Za-z0-9]+/g, '-') + '.pdf', { type: 'application/pdf' }); APP.lastForm = { size: blob.size, name: file.name };
+    if (ds.x === 'preview') { const u = URL.createObjectURL(blob); APP.sheet('<h3>Preview</h3><iframe class="pdfv" src="' + u + '"></iframe><a class="btn wide mt" href="' + u + '" target="_blank">Open full screen</a>'); return; }
+    const lid = $('#ffLead').value, l = lid && APP.lead(lid); if (l) { l.log = l.log || []; l.log.push({ at: APP.now(), dir: 'note', ch: 'form', text: 'Form: ' + f.name + ' (PDF made)' }); APP.touch(l); APP.save(); }
+    // the share sheet has to open from its own tap on iPhone, so the PDF is made first, then shared from this button
+    APP._formFile = file;
+    APP.sheet('<h3>Form PDF ready</h3><div class="muted sm">' + esc(file.name) + '</div><button class="btn pri wide mt" id="ffShare">Share PDF</button>', c => { $('#ffShare').onclick = () => { if (navigator.canShare && navigator.canShare({ files: [file] }) && !window.C3_TEST) navigator.share({ files: [file], title: f.name }).catch(() => {}); else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; if (!window.C3_TEST) a.click(); } APP.closeSheet(); }; });
+    APP.toast('Form PDF ready.');
+  };
+
+  // ---------- data: export, import, old app, hosted sync ----------
+  APP.views.data = function () {
+    const s = APP.S, m = s.migration, sync = STORE.Hosted.cfg();
+    let h = '<button class="back" data-act="go" data-v="more">‹ More</button><h2>Your data</h2><div class="card"><div class="k">On this phone</div><div>' + Object.keys(s.leads).length + ' leads · ' + Object.keys(s.docs).length + ' quotes and invoices · ' + s.pricebook.length + ' price book items · ' + (s.forms || []).length + ' forms</div><div class="muted sm">Your data stays on this phone. Only you see it.</div>' +
+      '<div class="row gap mt"><button class="btn grow" data-act="exportData">Export backup (JSON)</button><button class="btn grow" data-act="exportCsv">Export CSV</button></div><div class="row gap mt"><label class="btn grow">Restore from backup<input type="file" id="impFile" accept=".json,application/json" class="hide"></label></div></div>';
+    if (m) h += '<div class="card"><div class="k">Brought in from the old app</div><div class="muted sm">' + esc(C.stampOf(m.at)) + ' · ' + Object.entries(m.counts).map(([k, v]) => v + ' ' + k).join(', ') + '</div></div>';
+    h += '<div class="card"><div class="k">Old app</div><div class="muted sm">' + (APP.oldConn() || APP.oldLocal() ? 'Found your old app on this phone. Pulling again only reads it; it never changes the old app.' : 'Old app not signed in on this phone.') + '</div>' + (APP.oldConn() || APP.oldLocal() ? '<button class="btn mt" data-act="reimport">Pull from old app again</button>' : '') + '</div>';
+    h += '<div class="card"><div class="k">Sync across devices <span class="muted sm">(optional, ' + esc(s.settings.plans.hosted) + ' placeholder)</span></div>' +
+      (sync && sync.url ? '<div>On · last pull ' + esc(sync.lastPull ? C.stampOf(sync.lastPull) : 'never') + '</div><div class="row gap mt"><button class="btn grow" data-act="syncNow">Sync now</button><button class="btn grow" data-act="restoreLink">Restore link for a new phone</button></div><button class="lnk" data-act="checkReplies">Check email replies</button>' :
+        '<div class="muted sm">Off. Turn on to keep your shop backed up by us and restore on any phone with no setup.</div><label>Sync address<input id="syncUrl" placeholder="https://script.google.com/macros/s/.../exec"></label><button class="btn mt" data-act="syncOn">Turn on</button>') + '</div>';
+    h += '<div class="card"><div class="k">Shops on this phone</div>' + STORE.tenants().map(t => '<div class="row"><span class="grow">' + esc(t) + (t === s.tenant.id ? ' (open)' : '') + '</span>' + (t !== s.tenant.id ? '<button class="btn sm" data-act="switchShop" data-x="' + esc(t) + '">Open</button>' : '') + '</div>').join('') + '<div class="muted sm">Each shop\'s data is kept apart.</div></div>';
+    APP.after = () => { $('#impFile') && ($('#impFile').onchange = async e => { try { const ns = STORE.parseImport(await e.target.files[0].text()); if (!confirm('Replace this phone\'s copy of ' + ns.tenant.id + ' with the file?')) return; STORE.save(ns); STORE.open(ns.tenant.id); APP.S = ns; APP.ensure(); APP.go('money'); APP.toast('Restored.'); } catch (err) { APP.toast(err.message); } }); };
+    return h;
+  };
+  APP.acts.exportData = function () { const blob = new Blob([STORE.exportJSON(APP.S)], { type: 'application/json' }), a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'keg-crm-' + APP.S.tenant.id + '-' + C.today(APP.now()) + '.json'; APP.lastExport = blob.size; if (!window.C3_TEST) { document.body.appendChild(a); a.click(); a.remove(); } APP.toast('Backup file saved.'); };
+  APP.acts.switchShop = d => { const s = STORE.open(d.x); if (s) { APP.S = s; APP.ensure(); APP.go('money'); } };
+
+  // the old app lives at the same address, so its sign-in and data are readable here (read-only)
+  APP.oldConn = function () { try { const c = JSON.parse(localStorage.getItem('mtf_cfg') || 'null'); return c && c.api && c.key ? c : null; } catch (e) { return null; } };
+  APP.oldLocal = function () { try { return !!localStorage.getItem('mt_crm'); } catch (e) { return false; } };
+  APP.importOld = async function (silent) {
+    let data = null, app = '';
+    const c = APP.oldConn();
+    if (c) { try { const r = await fetch(c.api, { method: 'POST', body: JSON.stringify({ action: 'getProfile', key: c.key }), headers: { 'Content-Type': 'text/plain;charset=utf-8' } }); const j = await r.json(); if (j && j.ok && j.profile && j.profile.data) { data = j.profile.data; app = j.profile.app || ''; } } catch (e) {} }
+    if (!data && APP.oldLocal()) { data = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (/^mtf?_/.test(k)) data[k] = localStorage.getItem(k); } app = 'local'; }
+    if (!data) throw new Error('Old app not found');
+    const tenant = (APP.S && APP.S.tenant.id) || 'bees';
+    const r = C.migrate(data, { tenant, now: APP.now(), app });
+    const s = r.state;
+    if (APP.S) { // re-pull: only adds leads and docs this phone does not have yet. Never overwrites v3 work.
+      const keep = APP.S; let nl = 0, nd = 0;
+      Object.values(s.leads).forEach(l => { if (!keep.leads[l.id]) { keep.leads[l.id] = l; nl++; } });
+      Object.values(s.docs).forEach(d => { if (!keep.docs[d.id]) { const nb = keep.brands.find(x => x.trade === d.trade) || keep.brands[0]; d.brandId = nb.id; keep.docs[d.id] = d; nd++; } });
+      keep.migration = Object.assign({}, s.migration, { added: { leads: nl, docs: nd } }); STORE.save(keep); APP.S = keep;
+      if (!silent) APP.toast('Pulled again: ' + nl + ' new leads, ' + nd + ' new quotes or invoices.');
+      return keep;
+    }
+    s.brands = window.SEED.brands().map(b => { const ex = s.brands.find(x => x.name === b.name); return Object.assign(b, ex ? { phone: ex.phone || b.phone } : {}, { id: b.id }); });
+    // point migrated docs at the seeded brand ids
+    Object.values(s.docs).forEach(d => { const nm = (r.state.brands.find(x => x.id === d.brandId) || {}).name; const nb = s.brands.find(x => x.name === nm) || s.brands.find(x => x.trade === d.trade) || s.brands[0]; d.brandId = nb.id; });
+    s.tenant.name = "Bee's Service and AC"; s.me.name = 'Bryton';
+    STORE.save(s); STORE.open(s.tenant.id); APP.S = s; APP.ensure(); STORE.save(s);
+    if (!silent) APP.toast('Brought in ' + r.counts.leads + ' leads and ' + r.counts.quotes + ' quotes.');
+    else setTimeout(() => APP.toast('Welcome back. Brought in ' + r.counts.leads + ' leads, ' + r.counts.quotes + ' quotes and ' + r.counts.invoices + ' invoices from the old app.'), 300);
+    return s;
+  };
+  function mergeLog(a, b) { const seen = new Set((a || []).map(e => e.at + e.dir + (e.text || '').slice(0, 20))); return (a || []).concat((b || []).filter(e => !seen.has(e.at + e.dir + (e.text || '').slice(0, 20)))).sort((x, y) => x.at - y.at); }
+  APP.acts.reimport = async () => { try { await APP.importOld(false); APP.render(); } catch (e) { APP.toast(e.message); } };
+
+  // hosted sync: a separate script of ours (not the old app's backend)
+  APP.acts.syncOn = async function () {
+    const url = $('#syncUrl').value.trim(); if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) return APP.toast('Paste the sync address ending in /exec.');
+    const sec = Array.from(crypto.getRandomValues(new Uint8Array(24))).map(x => x.toString(16).padStart(2, '0')).join('');
+    STORE.setMeta('sync', { url, tenant: APP.S.tenant.id, secret: sec });
+    try { const r = await STORE.Hosted.call({ action: 'hello' }); if (!r || !r.ok) throw new Error((r && r.error) || 'no answer'); await STORE.Hosted.push(APP.S); APP.toast('Sync is on.'); } catch (e) { STORE.setMeta('sync', null); APP.toast('Sync did not answer: ' + e.message); }
+    APP.render();
+  };
+  APP.acts.syncNow = async () => { await APP.pullHosted(); try { await STORE.Hosted.push(APP.S); APP.toast('Synced.'); } catch (e) { APP.toast('Sync failed.'); } };
+  APP.pullHosted = async function () {
+    try {
+      const r = await STORE.Hosted.pull(); if (r && r.ok && r.state) { APP.mergeIn(r.state); }
+      const ib = await STORE.Hosted.inbox(); if (ib && ib.ok) (ib.items || []).forEach(x => { if (APP.S.inbox.some(y => y.id === x.id)) return; APP.S.inbox.push({ id: x.id }); APP.newLead({ name: x.name || '', phone: C.prettyPhone(x.phone || ''), email: x.email || '', address: x.address || '', need: x.need || '', source: 'Request form', trade: x.trade || 'hvac', created: x.at || APP.now() }); });
+      const c = STORE.Hosted.cfg(); c.lastPull = APP.now(); STORE.setMeta('sync', c); STORE.save(APP.S); APP.render();
+    } catch (e) {}
+  };
+  APP.acts.restoreLink = function () {
+    const c = STORE.Hosted.cfg(); const link = location.origin + location.pathname + '#c3=' + b64(JSON.stringify({ u: c.url, t: c.tenant, s: c.secret }));
+    APP.sheet('<h3>Restore link</h3><div class="muted sm">Open this on a new phone to bring the whole shop back with no setup. It is a key to your shop: keep it private.</div><button class="btn pri wide mt" data-act="copyLink" data-x="' + esc(link) + '">Copy restore link</button>');
+  };
+  APP.restoreFromLink = async function (hash) {
+    const m = /#c3=([A-Za-z0-9_-]+)/.exec(hash); history.replaceState(null, '', location.pathname);
+    const j = JSON.parse(unb64(m[1])); STORE.setMeta('sync', { url: j.u, tenant: j.t, secret: j.s });
+    const r = await STORE.Hosted.pull(); if (!r || !r.ok || !r.state) throw new Error((r && r.error) || 'nothing saved yet');
+    STORE.save(r.state); STORE.open(r.state.tenant.id);
+  };
+  APP.acts.checkReplies = async function () {
+    const emails = APP.leadsList().map(l => l.email).filter(Boolean);
+    try { const r = await STORE.Hosted.replies(emails, STORE.meta('replySince', APP.now() - 7 * 864e5)); if (!r || !r.ok) throw new Error((r && r.error) || 'no answer');
+      let n = 0; (r.items || []).forEach(x => { const l = APP.leadsList().find(y => (y.email || '').toLowerCase() === String(x.from).toLowerCase()); if (!l || (l.log || []).some(e => e.mid === x.id)) return; l.log.push({ at: x.at, dir: 'in', ch: 'email', text: x.snippet, mid: x.id }); l.replyHandled = false; APP.touch(l); n++; });
+      STORE.setMeta('replySince', APP.now()); APP.save(); APP.toast(n + ' new email repl' + (n === 1 ? 'y' : 'ies') + '.'); } catch (e) { APP.toast('Email replies need the sync script with Gmail allowed: ' + e.message); }
+  };
+
+
+  // ---------- pricing rules ----------
+  APP.tabOf.rules = 'more'; APP.tabOf.templates = 'more';
+  APP.views.rules = function () {
+    const R = C.rules(APP.S), f = (k, t, v, sub) => '<label>' + t + (sub ? ' <span class="muted sm">' + sub + '</span>' : '') + '<input data-rl="' + k + '" value="' + esc(v) + '" inputmode="' + (/zone2|partners/.test(k) ? 'text' : 'numeric') + '"></label>';
+    return '<button class="back" data-act="go" data-v="more">‹ More</button><h2>Pricing rules</h2><div class="card">' + f('labor', 'Labor $/hr', R.labor) + '<div class="row gap">' + f('heaterCheck.in', 'Heater check, in town', R.heaterCheck.in) + f('heaterCheck.out', 'Out of town', R.heaterCheck.out) + '</div><div class="row gap">' + f('noHeat.in', 'No-heat diagnostic, in town', R.noHeat.in) + f('noHeat.out', 'Out of town', R.noHeat.out) + '</div>' +
+      f('cushionPct', 'Partner cushion %', R.cushionPct, 'added on top of the partner cost') + f('roundTo', 'Round prices up to the next $', R.roundTo, 'always lands on an even dollar') + f('zone2', 'Out-of-town cities (zone 2)', R.zone2.join(', ')) + f('partners', 'Partners', R.partners.join(', ')) + '</div>' +
+      '<div class="card"><div class="k">Always on</div><div class="sm">Whole even dollars. Tips are kept apart and never credited to a quote or bill. New Era partner line only on options of $1,000 or more, never on Knockout.</div></div>' +
+      '<div class="card"><div class="k">Try it</div><div class="row gap"><input id="rtCost" inputmode="numeric" placeholder="Partner cost $"><input id="rtHrs" inputmode="decimal" placeholder="Labor hours"></div><div id="rtOut" class="muted"></div></div>';
+  };
+  document.addEventListener('input', e => {
+    if (APP.view !== 'rules') return; const t = e.target;
+    if (t.id === 'rtCost' || t.id === 'rtHrs') { const c = C.whole($('#rtCost').value), h = Number($('#rtHrs').value) || 0; $('#rtOut').textContent = (c ? 'Partner ' + C.money(c) + ' -> customer ' + C.money(C.partnerPrice(APP.S, c)) + '. ' : '') + (h ? h + ' hr labor -> ' + C.money(C.laborPrice(APP.S, h)) : ''); return; }
+    if (!t.dataset.rl) return; const R = APP.S.settings.rules = Object.assign(JSON.parse(JSON.stringify(C.RULES)), APP.S.settings.rules || {});
+    const k = t.dataset.rl, v = t.value;
+    if (k === 'zone2' || k === 'partners') R[k] = v.split(',').map(x => x.trim()).filter(Boolean);
+    else if (k.includes('.')) { const [a, b] = k.split('.'); R[a] = Object.assign({}, R[a], { [b]: C.whole(v) }); } else R[k] = C.whole(v);
+    clearTimeout(APP._rs); APP._rs = setTimeout(() => APP.save(), 300);
+  });
+
+  // ---------- templates (his voice; fields fill in from the lead and quote) ----------
+  APP.views.templates = function () {
+    const S = APP.S, T = S.settings.templates || {}, ex = Object.values(S.leads).find(l => l.name && l.phone) || { name: 'Ann Lee', need: 'No heat' };
+    const exd = Object.values(S.docs).find(d => C.hasQuote(d) && d.options.length > 1);
+    let h = '<button class="back" data-act="go" data-v="more">‹ More</button><h2>Message templates</h2><div class="muted sm">Fields: {first} {brand} {me_name} {options_short} {bal} {pay} {booking_day} {booking_time} {review_link} {need_part} {sig}. A sentence with a blank field is left out.</div>' +
+      '<label>Google review link<input data-rv value="' + esc(S.settings.reviewLink || '') + '" placeholder="https://g.page/r/..."></label>';
+    Object.keys(C.TEMPLATES).forEach(k => { h += '<div class="card"><div class="k">' + esc(C.TEMPLATE_NAMES[k]) + '</div><textarea rows="3" data-tp="' + k + '">' + esc(T[k] || C.TEMPLATES[k]) + '</textarea><div class="muted sm" data-tpx="' + k + '">' + esc(C.message(S, k, ex, /Send$/.test(k) ? exd : null)) + '</div></div>'; });
+    const TT = S.settings.touchTexts || {}, lbl = ['Day 2', 'Day 5', 'Day 10', 'Day 21', 'Monthly'];
+    ['quote', 'invoice'].forEach(kind => { h += '<h3 class="sec">Follow-up texts: ' + (kind === 'quote' ? 'open quotes' : 'amount due') + '</h3>'; lbl.forEach((t, i) => { h += '<div class="card"><div class="k">' + t + '</div><textarea rows="2" data-tt="' + kind + '" data-i="' + i + '">' + esc((TT[kind] || [])[i] || APP.defaultTouch(kind, i)) + '</textarea></div>'; }); });
+    return h;
+  };
+  APP.defaultTouch = (kind, i) => window.C3_TOUCH[kind][i];
+  document.addEventListener('input', e => {
+    if (APP.view !== 'templates') return; const t = e.target, S = APP.S;
+    if (t.dataset.rv != null) S.settings.reviewLink = t.value.trim();
+    else if (t.dataset.tp) { S.settings.templates = S.settings.templates || {}; S.settings.templates[t.dataset.tp] = t.value; const ex = Object.values(S.leads).find(l => l.name && l.phone) || { name: 'Ann Lee' }; const px = $('[data-tpx="' + t.dataset.tp + '"]'); if (px) px.textContent = C.message(S, t.dataset.tp, ex, null); }
+    else if (t.dataset.tt) { S.settings.touchTexts = S.settings.touchTexts || {}; const a = S.settings.touchTexts[t.dataset.tt] = (S.settings.touchTexts[t.dataset.tt] || window.C3_TOUCH[t.dataset.tt].slice()); a[+t.dataset.i] = t.value; }
+    else return; clearTimeout(APP._ts); APP._ts = setTimeout(() => APP.save(), 300);
+  });
+
+  // ---------- CSV export (leads, quotes and invoices, payments) ----------
+  const csvCell = v => { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const csv = rows => rows.map(r => r.map(csvCell).join(',')).join('\n') + '\n';
+  APP.csvExport = function () {
+    const S = APP.S, L = Object.values(S.leads), D = Object.values(S.docs);
+    const leads = [['id', 'name', 'phone', 'email', 'address', 'source', 'trade', 'stage', 'next_step', 'next_date', 'do_not_contact', 'created', 'last_reply', 'last_sent']].concat(L.map(l => [l.id, l.name, l.phone, l.email, l.address, l.source, l.trade, l.stage, l.nextStep, l.nextDate, l.dnc ? 'yes' : '', l.created ? C.stampOf(l.created) : '', C.lastIn(l) ? C.stampOf(C.lastIn(l)) : '', C.lastOut(l) ? C.stampOf(C.lastOut(l)) : '']));
+    const docs = [['id', 'no', 'type', 'lead_id', 'customer', 'date', 'status', 'sent', 'option_or_line', 'description', 'amount', 'credit', 'total', 'balance']];
+    D.forEach(d => { const base = [d.id, d.no, d.type, d.leadId, d.cust && d.cust.name, d.date, d.status, d.sentAt ? C.stampOf(d.sentAt) : ''];
+      (d.charges || []).forEach(c => docs.push(base.concat(['charge: ' + c.name, c.desc || '', c.amt, '', '', ''])));
+      (d.options || []).forEach(o => o.lines.forEach(l => docs.push(base.concat([o.key + ': ' + l.name, l.desc || '', l.amt, C.creditAmt(d) || '', C.optionTotal(d, o), '']))));
+      docs.push(base.concat(['TOTAL', '', '', C.creditAmt(d) || '', C.hasInvoice(d) ? C.invoiceTotal(d) : C.openAmount(d), C.balance(d)])); });
+    const pays = [['doc_no', 'customer', 'date', 'amount', 'tip', 'method', 'ref']]; D.forEach(d => (d.payments || []).filter(p => !p.test).forEach(p => pays.push([d.no, d.cust && d.cust.name, p.at ? C.stampOf(p.at) : '', p.amt, p.tip || 0, p.method, p.ref || ''])));
+    return { leads: csv(leads), docs: csv(docs), payments: csv(pays) };
+  };
+  APP.acts.exportCsv = function () {
+    const x = APP.csvExport(), day = C.today(APP.now()); APP.lastCsv = { leads: x.leads.split('\n').length - 2, docs: x.docs.split('\n').length - 2, payments: x.payments.split('\n').length - 2 };
+    if (window.C3_TEST) { APP.lastCsvText = x; return APP.toast('3 CSV files saved.'); }
+    Object.entries(x).forEach(([k, v], i) => setTimeout(() => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([v], { type: 'text/csv' })); a.download = 'keg-crm-' + k + '-' + day + '.csv'; document.body.appendChild(a); a.click(); a.remove(); }, i * 400));
+    APP.toast('3 CSV files saved (leads, quotes and invoices, payments).');
+  };
+
+  // ---------- private add link (#add=...): adds leads and contact fixes to this phone's data only ----------
+  APP.addFromLink = function (hash) {
+    const m = /#add=([A-Za-z0-9_-]+)/.exec(hash); if (!m) return false; history.replaceState(null, '', location.pathname);
+    let j; try { j = JSON.parse(unb64(m[1])); } catch (e) { APP.toast('That add link is broken.'); return false; }
+    const S = APP.S, have = new Set(Object.values(S.leads).map(l => C.digits(l.phone)).filter(x => x.length === 10)); let added = 0, fixed = 0, skipped = 0;
+    (j.leads || []).forEach(x => { const dg = C.digits(x.phone); if ((dg.length === 10 && have.has(dg)) || Object.values(S.leads).some(l => l.name && l.name.toLowerCase() === String(x.name || '').toLowerCase())) { skipped++; return; } const l = APP.newLead(Object.assign({}, x, { phone: C.prettyPhone(x.phone || ''), isNew: false, firstContactAt: 0 })); if (x.note) { l.log.push({ at: APP.now(), dir: 'note', ch: 'note', text: x.note }); } added++; if (dg) have.add(dg); });
+    (j.patch || []).forEach(p => { const l = S.leads[p.id]; if (!l) return; const before = {}; Object.keys(p.set || {}).forEach(k => { before[k] = l[k] || ''; l[k] = k === 'phone' ? C.prettyPhone(p.set[k]) : p.set[k]; }); l.log = l.log || []; l.log.push({ at: APP.now(), dir: 'note', ch: 'edit', text: (p.note || 'Contact updated') + ' (was ' + Object.entries(before).map(([k, v]) => k + ' "' + v + '"').join(', ') + ')' }); l.v3edited = true; APP.touch(l); fixed++; });
+    APP.save(); APP.toast('Added ' + added + ' leads' + (fixed ? ', updated ' + fixed + ' contacts' : '') + (skipped ? ', ' + skipped + ' already here' : '') + '.'); APP.lastAdd = { added, fixed, skipped }; return true;
+  };
+
+  // ---------- first run (a new shop; returning owners skip this) ----------
+  APP.firstRun = function () {
+    $('#main').innerHTML = '<div class="welcome"><h2>Set up your shop</h2><div class="muted">Takes 20 seconds. Your data stays on this phone.</div><label>Business name<input id="frName" placeholder="Your business"></label><label>Trade<select id="frTrade">' + ['hvac', 'plumbing', 'electrical', 'roofing', 'solar', 'landscaping', 'cleaning', 'pest', 'pool', 'handyman', 'general'].map(t => '<option>' + t + '</option>').join('') + '</select></label><label>Business phone<input id="frPhone" type="tel"></label><label>Your name<input id="frMe"></label><label>Your own cell (for test sends)<input id="frCell" type="tel"></label><button class="btn pri wide mt" id="frGo">Start</button>' +
+      '<div class="muted sm mt">Coming back? Open your restore link, or <label class="lnk">restore from a backup file<input type="file" id="frFile" class="hide" accept=".json"></label>.</div></div>';
+    $('#tabs').classList.add('hide');
+    $('#frGo').onclick = () => {
+      const name = $('#frName').value.trim() || 'My shop', tr = $('#frTrade').value, id = name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 16) || 'shop';
+      const s = C.blankState(id); s.tenant.name = name; s.me = { name: $('#frMe').value.trim(), phone: $('#frCell').value.trim(), email: '' };
+      s.brands = [{ id: 'B-' + id, trade: tr, name, area: '', phone: $('#frPhone').value.trim(), email: '', partner: false }];
+      s.pricebook = window.SEED.pricebook().filter(p => p.trade === tr && !/Goodman|inducer/i.test(p.name));
+      STORE.save(s); STORE.open(id); APP.S = s; APP.ensure(); $('#tabs').classList.remove('hide'); APP.go('money');
+    };
+    $('#frFile').onchange = async e => { try { const s = STORE.parseImport(await e.target.files[0].text()); STORE.save(s); STORE.open(s.tenant.id); APP.S = s; APP.ensure(); $('#tabs').classList.remove('hide'); APP.go('money'); } catch (err) { alert(err.message); } };
+  };
+})();
