@@ -219,7 +219,7 @@
       const keep = APP.S; let nl = 0, nd = 0;
       Object.values(s.leads).forEach(l => { if (!keep.leads[l.id]) { keep.leads[l.id] = l; nl++; } });
       Object.values(s.docs).forEach(d => { if (!keep.docs[d.id]) { const nb = keep.brands.find(x => x.trade === d.trade) || keep.brands[0]; d.brandId = nb.id; keep.docs[d.id] = d; nd++; } });
-      keep.migration = Object.assign({}, s.migration, { added: { leads: nl, docs: nd } }); STORE.save(keep); APP.S = keep;
+      keep.migration = Object.assign({}, s.migration, { added: { leads: nl, docs: nd } }); C.upgrade(keep); STORE.save(keep); APP.S = keep;
       if (!silent) APP.toast('Pulled again: ' + nl + ' new leads, ' + nd + ' new quotes or invoices.');
       return keep;
     }

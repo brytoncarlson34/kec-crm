@@ -73,7 +73,7 @@
     const tile = (k, v, sub, go) => '<div class="tile" data-act="jump" data-x="' + go + '"><div class="k">' + k + '</div><div class="tv">' + v + '</div><div class="muted sm">' + sub + '</div></div>';
     const callN = b.newLeads.length + b.toCall.length;
     let h = '<div class="hello"><b>' + esc(C.niceDay(td)) + '</b> <span class="muted">· ' + (b.dueToday.length ? b.dueToday.length + ' to text today' : 'nothing to text today') + '</span></div>';
-    h += '<section class="tiles">' + tile('Money owed', C.money(b.owed), b.open.filter(r => C.hasInvoice(r.doc) && C.balance(r.doc) > 0).length + ' unpaid' + (b.jobs.length ? ' + ' + b.jobs.length + ' job' : ''), 'secText') +
+    h += '<section class="tiles">' + tile('Money owed', C.money(b.owed), (b.open.concat(b.held).filter(r => r.doc && C.hasInvoice(r.doc) && C.balance(r.doc) > 0).length) + ' unpaid' + (b.jobs.length ? ' + ' + b.jobs.length + ' job' : ''), 'secText') +
       tile('Quotes to chase', C.money(b.quoted), b.quoteCount + ' open', 'secChase') + tile('Jobs booked', String(b.booked.length), b.booked[0] ? 'next ' + esc(C.niceDay(b.booked[0].booking.date)) : 'none ahead', 'secBooked') + tile('Leads to call', String(callN), b.replies.length ? b.replies.length + ' replied' : 'new and due', 'secCall') + '</section>';
     h += '<div class="row gap"><button class="btn pri grow" data-act="newDoc" data-x="quote">+ Quote</button><button class="btn grow" data-act="newDoc" data-x="invoice">+ Invoice</button><button class="btn grow" data-act="fastAdd">+ Lead</button></div>';
     if (b.replies.length) h += '<h3 class="sec red" id="secCall">Replies waiting on you</h3>' + b.replies.map(r => '<div class="card row" data-act="go" data-v="lead" data-id="' + esc(r.lead.id) + '"><div class="grow"><b>' + esc(r.lead.name) + '</b><div class="muted clip">' + esc(lastInText(r.lead)) + '</div></div><span class="timer" data-since="' + r.at + '" data-hot="60">' + C.waitLabel(r.wait) + '</span></div>').join('');
@@ -82,8 +82,9 @@
     h += '<h3 class="sec" id="secText">Who to text today</h3>';
     h += b.dueToday.length ? b.dueToday.map(r => touchRow(r, td)).join('') : '<div class="empty">Nothing due today. Nice.</div>';
     if (b.drafts.length) h += '<h3 class="sec">Not sent yet</h3>' + b.drafts.map(r => '<div class="card row"><div class="grow" data-act="go" data-v="edit" data-id="' + esc(r.doc.id) + '"><b>' + esc((r.doc.cust && r.doc.cust.name) || 'No name') + '</b><div class="muted">' + esc(typeName(r.doc)) + ' ' + esc(r.doc.no || '') + '</div></div><div class="amt">' + C.money(r.amt) + '</div><button class="btn sm pri" data-act="send" data-id="' + esc(r.doc.id) + '">Send</button></div>').join('');
+    if (b.held.length) h += '<h3 class="sec" id="secHeld">Held</h3>' + b.held.map(r => '<div class="card row" data-act="go" data-v="lead" data-id="' + esc((r.lead && r.lead.id) || '') + '"><div class="grow"><b>' + esc((r.lead && r.lead.name) || (r.doc.cust && r.doc.cust.name) || '') + '</b><div class="muted">' + esc(typeName(r.doc)) + ' ' + esc(r.doc.no || '') + '</div></div><span class="tag held">Held</span><div class="amt">' + C.money(r.amt) + '</div></div>').join('');
     if (chase.length) h += '<h3 class="sec" id="secChase">Who to chase (ranked)</h3>' + chase.slice(0, 8).map((x, i) => '<div class="card row" data-act="go" data-v="lead" data-id="' + esc(x.lead.id) + '"><span class="rank">' + (i + 1) + '</span><div class="grow"><b>' + esc(x.lead.name) + '</b><div class="muted sm">' + esc(x.why) + '</div></div><div class="amt">' + C.money(x.amt) + '</div></div>').join('');
-    if (b.booked.length) h += '<h3 class="sec" id="secBooked">Jobs booked</h3>' + b.booked.map(l => '<div class="card row" data-act="go" data-v="lead" data-id="' + esc(l.id) + '"><div class="grow"><b>' + esc(l.name) + '</b><div class="muted">' + esc(C.niceDay(l.booking.date)) + (l.booking.time ? ' ' + esc(C.clock(l.booking.time)) : '') + (l.booking.what ? ' · ' + esc(l.booking.what) : '') + '</div></div></div>').join('');
+    if (b.booked.length) h += '<h3 class="sec" id="secBooked">Jobs booked</h3>' + b.booked.map(r => '<div class="card row" data-act="go" data-v="lead" data-id="' + esc(r.lead.id) + '"><div class="grow"><b>' + esc(r.lead.name) + '</b><div class="muted">' + esc(C.niceDay(r.booking.date)) + (r.booking.time ? ' ' + esc(C.clock(r.booking.time)) : '') + (r.booking.what ? ' · ' + esc(r.booking.what) : '') + (r.booking.amount ? ' · ' + C.money(r.booking.amount) : '') + '</div></div></div>').join('');
     if (b.jobs.length) h += '<h3 class="sec">Jobs to collect</h3>' + b.jobs.map(r => '<div class="card row" data-act="go" data-v="lead" data-id="' + esc(r.lead.id) + '"><div class="grow"><b>' + esc(r.lead.name) + '</b><div class="muted">' + esc(r.job.type || 'Job') + (r.job.start ? ' · ' + esc(C.niceDay(String(r.job.start).slice(0, 10))) : '') + '</div></div><div class="amt">' + C.money(r.amt) + '</div></div>').join('');
     if (b.upcoming.length) h += '<h3 class="sec">Coming up</h3>' + b.upcoming.map(r => '<div class="card row" data-act="go" data-v="doc" data-id="' + esc(r.doc.id) + '"><div class="grow"><b>' + esc((r.lead && r.lead.name) || (r.doc.cust && r.doc.cust.name) || '') + '</b><div class="muted">' + esc(typeName(r.doc)) + ' ' + esc(r.doc.no) + ' · ' + (r.dnc ? 'Do not contact' : r.doc.ladderHold ? 'Follow-ups held' : r.next ? 'Next text ' + esc(C.niceDay(r.next.date)) : 'No follow-up') + '</div></div><div class="amt">' + rowAmt(r) + '</div></div>').join('');
     h += '<div class="muted sm mt" id="openTotal" data-total="' + b.total + '">All open: ' + C.money(b.total) + '</div>';
@@ -96,17 +97,28 @@
   function touchRow(r, td) {
     const l = r.lead, n = r.next, d = r.doc;
     const label = d ? typeName(d) + ' ' + esc(d.no) + ' · ' + (n.step >= 0 ? 'Day ' + n.day + ' text' : 'Queued text') + (n.overdue ? ' (was due ' + esc(C.niceDay(n.origDate)) + ')' : '') : 'Queued text';
+    const ch = C.preferChannel(l), verb = ch === 'email' ? 'Email' : 'Text';
     return '<div class="card touch"><div class="row"><div class="grow" data-act="go" data-v="lead" data-id="' + esc(l.id) + '"><b>' + esc(l.name) + '</b><div class="muted">' + label + '</div></div>' + (d ? '<div class="amt">' + rowAmt(r) + '</div>' : '') + '</div>' +
-      '<div class="tt">' + esc(n.text) + '</div><div class="row gap"><button class="btn pri grow" data-act="sendTouch" data-lead="' + esc(l.id) + '" data-doc="' + esc(n.docId) + '" data-step="' + n.step + '" data-cid="' + esc(n.customId) + '">Text ' + esc(C.first(l.name)) + '</button>' +
+      '<div class="tt">' + esc(n.text) + '</div><div class="row gap"><button class="btn pri grow" data-act="sendTouch" data-lead="' + esc(l.id) + '" data-doc="' + esc(n.docId) + '" data-step="' + n.step + '" data-cid="' + esc(n.customId) + '">' + verb + ' ' + esc(C.first(l.name)) + '</button>' +
       (d ? '<button class="btn" data-act="resend" data-id="' + esc(d.id) + '">Send PDF again</button>' : '') + '</div></div>';
   }
   // one tap: opens Messages with the text from Bryton's phone, logs it, marks the touch done
   APP.acts.sendTouch = function (ds) {
     const l = APP.lead(ds.lead); if (!l || l.dnc) return APP.toast('Do not contact.');
-    if (C.lastOutTextDay(l) === C.today(APP.now())) return APP.toast('Already texted today. Next one tomorrow.');
+    if (C.leadHeld(l)) return APP.toast('This lead is on hold.');
+    if (C.lastOutMsgDay(l) === C.today(APP.now())) return APP.toast('Already messaged today. Next one tomorrow.');
     const ag = C.leadAgenda(APP.S, l, APP.now()).find(it => it.docId === (ds.doc || '') && String(it.step) === ds.step && it.customId === (ds.cid || ''));
     if (!ag) return APP.toast('Nothing due.');
-    APP.open(APP.smsHref(l.phone, ag.text));
+    const ch = C.preferChannel(l);
+    if (ch === 'email') {
+      const d0 = ag.docId ? APP.doc(ag.docId) : null;
+      const subj = d0 ? (APP.typeName(d0) + ' ' + d0.no) : '';
+      APP.lastMail = APP.mailHref(l.email, subj, ag.text);
+      APP.open(APP.lastMail);
+      if (d0 && window.DOCPDF && navigator.canShare && !window.C3_TEST) {
+        try { const file = DOCPDF.file(APP.S, d0); navigator.share({ files: [file], text: ag.text, title: file.name.replace(/\.pdf$/, '') }); } catch (e) {}
+      }
+    } else APP.open(APP.smsHref(l.phone, ag.text));
     const d = ag.docId ? APP.doc(ag.docId) : null, at = APP.now();
     const before = JSON.stringify({ l, d });
     if (d && ag.step >= 0) { d.touches = d.touches || []; d.touches.push({ step: ag.step, date: C.today(at), at, text: ag.text }); APP.touch(d); }
@@ -127,7 +139,7 @@
     L.sort((a, b) => (b.updated || 0) - (a.updated || 0));
     const chips = [['active', 'Active'], ['new', 'New'], ['all', 'All']].map(([k, t]) => '<button class="chip' + (f === k ? ' on' : '') + '" data-act="leadF" data-x="' + k + '">' + t + '</button>').join('');
     return '<div class="bar"><input id="leadQ" type="search" placeholder="Search name, phone, address" value="' + esc(APP.leadQ || '') + '"><button class="btn pri" data-act="fastAdd">+ Lead</button></div><div class="chips">' + chips + '<span class="muted sm">' + L.length + ' shown · ' + APP.leadsList().length + ' total</span></div>' +
-      L.slice(0, 150).map(l => '<div class="card row" data-act="go" data-v="lead" data-id="' + esc(l.id) + '"><div class="grow"><b>' + esc(l.name || C.prettyPhone(l.phone) || 'No name') + '</b><div class="muted clip">' + esc([l.stage, l.nextStep].filter(Boolean).join(' · ')) + '</div></div>' + (l.dnc ? '<span class="tag red">DNC</span>' : '') + '</div>').join('') +
+      L.slice(0, 150).map(l => '<div class="card row" data-act="go" data-v="lead" data-id="' + esc(l.id) + '"><div class="grow"><b>' + esc(l.name || C.prettyPhone(l.phone) || 'No name') + '</b><div class="muted clip">' + esc([l.stage, l.nextStep].filter(Boolean).join(' · ')) + '</div></div>' + (l.dnc ? '<span class="tag red">DNC</span>' : l.hold ? '<span class="tag held">Held</span>' : '') + '</div>').join('') +
       (L.length > 150 ? '<div class="empty">Search to see more.</div>' : '');
   };
   APP.acts.leadF = d => { APP.leadF = d.x; APP.render(); };
@@ -137,19 +149,25 @@
     const l = APP.lead(id); if (!l) return '<div class="empty">Lead not found.</div>';
     const docs = Object.values(APP.S.docs).filter(d => d.leadId === l.id).sort((a, b) => (b.created || 0) - (a.created || 0));
     const ag = C.leadAgenda(APP.S, l, APP.now());
-    const waiting = C.lastIn(l) > C.lastOut(l) && !l.replyHandled;
-    let h = '<button class="back" data-act="go" data-v="leads">‹ Leads</button><h2>' + esc(l.name || 'No name') + '</h2>';
+    const waiting = C.awaitingReply(l, APP.now());
+    const ch = C.preferChannel(l);
+    let h = '<button class="back" data-act="go" data-v="leads">‹ Leads</button><h2>' + esc(l.name || 'No name') + (l.hold ? ' <span class="tag held">Held</span>' : '') + '</h2>';
     if (l.dnc) h += '<div class="banner red">Do not contact' + (l.dncReason ? ': ' + esc(l.dncReason) : '') + '. No texts or follow-ups.</div>';
+    if (l.hold) h += '<div class="banner warn">Held' + (l.holdReason ? ': ' + esc(l.holdReason) : '. Follow-up texts are paused.') + ' <button class="lnk" data-act="toggleHold" data-id="' + esc(l.id) + '">Resume</button></div>';
     if (waiting) h += '<div class="banner warn">They replied <span class="timer" data-since="' + C.lastIn(l) + '" data-hot="60"></span> ago and are waiting on you. <button class="lnk" data-act="replyHandled" data-id="' + esc(l.id) + '">Mark handled</button></div>';
-    h += '<div class="muted">' + esc([C.prettyPhone(l.phone), l.email, l.address].filter(Boolean).join(' · ')) + ' <button class="lnk" data-act="editLead" data-id="' + esc(l.id) + '">Edit</button></div><div class="muted sm">' + esc([l.stage, l.source, l.trade].filter(Boolean).join(' · ')) + '</div>';
-    h += '<div class="row gap wrap mt">' + (l.phone && !l.dnc ? '<a class="btn" href="' + APP.telHref(l.phone) + '" data-act="callLead" data-id="' + esc(l.id) + '">Call</a><button class="btn" data-act="textLead" data-id="' + esc(l.id) + '">Text</button><button class="btn" data-act="tplPick" data-id="' + esc(l.id) + '">Messages</button>' : '') +
-      (l.email && !l.dnc ? '<a class="btn" href="' + APP.mailHref(l.email, '', '') + '">Email</a>' : '') + '<button class="btn pri" data-act="newDoc" data-x="quote" data-id="' + esc(l.id) + '">+ Quote</button><button class="btn" data-act="newDoc" data-x="invoice" data-id="' + esc(l.id) + '">+ Invoice</button><button class="btn" data-act="logReply" data-id="' + esc(l.id) + '">Log a reply</button></div>';
+    h += '<div class="muted">' + esc([C.prettyPhone(l.phone), l.email, l.address].filter(Boolean).join(' · ')) + ' <button class="lnk" data-act="editLead" data-id="' + esc(l.id) + '">Edit</button></div><div class="muted sm">' + esc([l.stage, ch === 'text' ? '' : 'Prefers ' + ch, l.source, l.trade].filter(Boolean).join(' · ')) + '</div>';
+    h += '<div class="row gap wrap mt">';
+    if (!l.dnc && l.phone) h += '<a class="btn" href="' + APP.telHref(l.phone) + '" data-act="callLead" data-id="' + esc(l.id) + '">Call</a>';
+    if (!l.dnc && ch === 'email' && l.email) h += '<button class="btn pri" data-act="emailLead" data-id="' + esc(l.id) + '">Email draft</button><button class="btn" data-act="tplPick" data-id="' + esc(l.id) + '">Messages</button>';
+    else if (!l.dnc && l.phone) h += '<button class="btn" data-act="textLead" data-id="' + esc(l.id) + '">Text</button><button class="btn" data-act="tplPick" data-id="' + esc(l.id) + '">Messages</button>';
+    if (!l.dnc && ch !== 'email' && l.email) h += '<button class="btn" data-act="emailLead" data-id="' + esc(l.id) + '">Email</button>';
+    h += '<button class="btn pri" data-act="newDoc" data-x="quote" data-id="' + esc(l.id) + '">+ Quote</button><button class="btn" data-act="newDoc" data-x="invoice" data-id="' + esc(l.id) + '">+ Invoice</button><button class="btn" data-act="logReply" data-id="' + esc(l.id) + '">Log a reply</button></div>';
     const cs = C.cheatSheet(APP.S, l, APP.now());
     h += '<div class="card cheat mt" id="cheat"><div class="row"><div class="k grow">Call cheat sheet</div><button class="lnk" data-act="bigCheat" data-id="' + esc(l.id) + '">Big text</button></div><ul>' + cs.map(x => '<li><span class="ck">' + esc(x.k) + ':</span> ' + esc(x.v) + '</li>').join('') + '</ul></div>';
     h += '<div class="k mt">Log what happened</div><div class="chips">' + [['replied', 'Replied'], ['booked', 'Booked'], ['won', 'Won'], ['lost', 'Lost'], ['noanswer', 'No answer']].map(([k, t]) => '<button class="chip" data-act="outcome" data-x="' + k + '" data-id="' + esc(l.id) + '">' + t + '</button>').join('') + '</div>';
-    if (l.booking && l.booking.date) h += '<div class="banner">Booked ' + esc(C.niceDay(l.booking.date)) + (l.booking.time ? ' at ' + esc(C.clock(l.booking.time)) : '') + (l.booking.what ? ': ' + esc(l.booking.what) : '') + '</div>';
+    if (l.booking && l.booking.date) h += '<div class="banner" id="bookedBanner">Booked ' + esc(C.niceDay(l.booking.date)) + (l.booking.time ? ' at ' + esc(C.clock(l.booking.time)) : '') + (l.booking.what ? ': ' + esc(l.booking.what) : '') + (l.booking.amount ? ' · ' + C.money(l.booking.amount) : '') + '</div>';
     h += '<div class="card mt"><div class="k">Next step</div><div>' + esc(l.nextStep || 'None set') + (l.nextDate ? ' <span class="muted">· ' + esc(C.niceDay(l.nextDate)) + '</span>' : '') + '</div><button class="lnk" data-act="editNext" data-id="' + esc(l.id) + '">Change</button></div>';
-    if (ag.length) h += '<h3 class="sec">Follow-up texts (you tap Send)</h3>' + ag.slice(0, 8).map(it => '<div class="card"><div class="row"><b class="grow">' + esc(C.niceDay(it.date)) + (it.date <= C.today(APP.now()) ? ' <span class="tag">due</span>' : '') + '</b><span class="muted sm">' + (it.step >= 0 ? 'Day ' + it.day : 'Queued') + '</span></div><div class="tt">' + esc(it.text) + '</div>' + (it.date <= C.today(APP.now()) ? '<button class="btn pri sm" data-act="sendTouch" data-lead="' + esc(l.id) + '" data-doc="' + esc(it.docId) + '" data-step="' + it.step + '" data-cid="' + esc(it.customId) + '">Text now</button>' : '') + '</div>').join('');
+    if (ag.length) h += '<h3 class="sec">Follow-up ' + (ch === 'email' ? 'emails' : 'texts') + ' (you tap Send)</h3>' + ag.slice(0, 8).map(it => '<div class="card"><div class="row"><b class="grow">' + esc(C.niceDay(it.date)) + (it.date <= C.today(APP.now()) ? ' <span class="tag">due</span>' : '') + '</b><span class="muted sm">' + (it.step >= 0 ? 'Day ' + it.day : 'Queued') + '</span></div><div class="tt">' + esc(it.text) + '</div>' + (it.date <= C.today(APP.now()) ? '<button class="btn pri sm" data-act="sendTouch" data-lead="' + esc(l.id) + '" data-doc="' + esc(it.docId) + '" data-step="' + it.step + '" data-cid="' + esc(it.customId) + '">' + (ch === 'email' ? 'Email now' : 'Text now') + '</button>' : '') + '</div>').join('');
     if (docs.length) h += '<h3 class="sec">Quotes and invoices</h3>' + docs.map(d => APP.docRow(d)).join('');
     if ((l.jobs || []).length) h += '<h3 class="sec">Jobs</h3>' + l.jobs.map(j => '<div class="card"><b>' + esc(j.type || 'Job') + '</b> <span class="muted">' + esc(String(j.start || '').slice(0, 10)) + '</span><div class="muted">' + (j.amount ? C.money(j.amount) + ' · ' : '') + esc(j.pay_status || '') + '</div></div>').join('');
     h += '<h3 class="sec">Timeline</h3>' + ((l.log || []).slice().reverse().slice(0, 40).map(e => '<div class="tl ' + (e.dir === 'in' ? 'in' : '') + (e.test ? ' test' : '') + '"><span class="muted sm">' + esc(C.stampOf(e.at)) + ' · ' + (e.test ? 'TEST · ' : '') + (e.dir === 'in' ? 'Reply' : 'Sent') + ' · ' + esc(e.ch) + '</span><div>' + esc(e.text).slice(0, 400) + '</div></div>').join('') || '<div class="empty">No messages yet.</div>');
@@ -158,7 +176,7 @@
     return h;
   };
   APP.docRow = function (d) {
-    const open = C.openAmount(d), st = d.status === 'paid' ? 'Paid' : d.status === 'superseded' ? 'Replaced' : d.status === 'closed' ? 'Closed' : d.sentAt ? (C.hasInvoice(d) && C.balance(d) > 0 ? 'Unpaid' : 'Sent') : 'Draft';
+    const open = C.openAmount(d), st = d.status === 'paid' ? 'Paid' : d.status === 'superseded' ? 'Replaced' : d.status === 'closed' ? 'Closed' : (d.hold || d.ladderHold) ? 'Held' : d.sentAt ? (C.hasInvoice(d) && C.balance(d) > 0 ? 'Unpaid' : 'Sent') : 'Draft';
     return '<div class="card row" data-act="go" data-v="doc" data-id="' + esc(d.id) + '"><div class="grow"><b>' + esc(typeName(d)) + ' ' + esc(d.no) + '</b><div class="muted">' + esc((d.cust && d.cust.name) || '') + ' · ' + esc(C.niceDay(d.date)) + '</div></div><span class="tag ' + (st === 'Paid' ? 'green' : st === 'Unpaid' ? 'red' : '') + '">' + st + '</span><div class="amt">' + (open ? C.money(open) : C.hasInvoice(d) ? C.money(C.invoiceTotal(d)) : '') + '</div></div>';
   };
   APP.acts.textLead = function (ds) {
@@ -167,8 +185,17 @@
   };
   APP.acts.textGo = function (ds) {
     const l = APP.lead(ds.id), t = $('#txtBody').value.trim();
-    if (C.lastOutTextDay(l) === C.today(APP.now()) && !confirm('You already texted ' + C.first(l.name) + ' today. Send another anyway?')) return;
-    APP.open(APP.smsHref(l.phone, t)); APP.logOut(l, 'text', t); APP.save(); APP.closeSheet(); APP.render();
+    const ch = ds.ch || C.preferChannel(l);
+    if (C.lastOutMsgDay(l) === C.today(APP.now()) && !confirm('You already messaged ' + C.first(l.name) + ' today. Send another anyway?')) return;
+    if (ch === 'email') { APP.lastMail = APP.mailHref(l.email, ds.subj || '', t); APP.open(APP.lastMail); APP.logOut(l, 'email', t); }
+    else { APP.open(APP.smsHref(l.phone, t)); APP.logOut(l, 'text', t); }
+    APP.save(); APP.closeSheet(); APP.render();
+  };
+  APP.acts.emailLead = function (ds) {
+    const l = APP.lead(ds.id); if (!l || l.dnc) return APP.toast('Do not contact.');
+    const d = APP.latestDoc(l), subj = d ? (APP.typeName(d) + ' ' + d.no) : '';
+    const t = C.message(APP.S, d ? (d.type === 'invoice' ? 'invoiceSend' : d.type === 'combo' ? 'comboSend' : 'quoteSend') : 'newLead', l, d);
+    APP.sheet('<h3>Email ' + esc(C.first(l.name)) + '</h3><div class="muted sm">To ' + esc(l.email || 'no email on file') + (subj ? ' · ' + esc(subj) : '') + '</div><textarea id="txtBody" rows="5">' + esc(t) + '</textarea><div class="muted sm">Opens Mail with the draft. If a PDF is on this lead, use Share PDF on the quote to attach it.</div><div class="row gap mt"><button class="btn pri grow" data-act="textGo" data-id="' + esc(l.id) + '" data-ch="email" data-subj="' + esc(subj) + '">Open Mail</button>' + (d ? '<button class="btn grow" data-act="resend" data-id="' + esc(d.id) + '">Share PDF</button>' : '') + '</div>');
   };
   APP.acts.replyHandled = d => { const l = APP.lead(d.id); l.replyHandled = true; APP.touch(l); APP.save(); APP.render(); };
   APP.acts.editNext = function (ds) {
@@ -177,14 +204,22 @@
   };
   APP.acts.saveNext = d => { const l = APP.lead(d.id); l.nextStep = $('#nsT').value.trim(); l.nextDate = $('#nsD').value; APP.touch(l); APP.save(); APP.closeSheet(); APP.render(); };
   APP.acts.editLead = function (ds) {
-    const l = APP.lead(ds.id);
+    const l = APP.lead(ds.id), ch = C.preferChannel(l);
     APP.sheet('<h3>Edit lead</h3>' + ['name', 'phone', 'email', 'address', 'source', 'need', 'altPhone', 'company'].map(k => '<label>' + k + '<input data-f="' + k + '" value="' + esc(l[k]) + '"></label>').join('') +
       '<label>Stage<select data-f="stage">' + ['New', 'Contacted', 'Estimate sent', 'Booked', 'Job done', 'Paid', 'Lost'].map(s => '<option' + (l.stage === s ? ' selected' : '') + '>' + s + '</option>').join('') + '</select></label>' +
+      '<div class="k mt">Preferred channel</div><div class="chips" id="chPick">' + ['text', 'email', 'call'].map(c => '<button type="button" class="chip' + (ch === c ? ' on' : '') + '" data-act="setChan" data-x="' + c + '">' + c + '</button>').join('') + '</div>' +
+      '<label class="row gap mt"><input type="checkbox" id="holdOn"' + (l.hold ? ' checked' : '') + '> Hold follow-ups</label>' +
       '<button class="btn pri wide mt" data-act="saveLead" data-id="' + esc(l.id) + '">Save</button>');
   };
+  APP.acts.setChan = (d, el) => { $$('#chPick .chip').forEach(b => b.classList.remove('on')); el.classList.add('on'); };
   APP.acts.saveLead = d => { const l = APP.lead(d.id), before = {}; $$('.sheet-card [data-f]').forEach(i => { const v = i.value.trim(); if ((l[i.dataset.f] || '') !== v) before[i.dataset.f] = l[i.dataset.f] || ''; l[i.dataset.f] = i.dataset.f === 'phone' && C.digits(v).length === 10 ? C.prettyPhone(v) : v; });
+    const chEl = $('#chPick .chip.on'), ch = chEl ? chEl.dataset.x : '';
+    if (ch && ch !== (l.channel || '')) { before.channel = l.channel || ''; l.channel = ch; }
+    const holdOn = !!( $('#holdOn') && $('#holdOn').checked );
+    if (holdOn !== !!l.hold) { before.hold = l.hold ? 'yes' : 'no'; l.hold = holdOn; l.holdTouched = true; if (holdOn && !l.holdReason) l.holdReason = 'Held by you.'; }
     if (Object.keys(before).length) { l.log = l.log || []; l.log.push({ at: APP.now(), dir: 'note', ch: 'edit', text: 'Contact changed: ' + Object.keys(before).map(k => k + ' was "' + before[k] + '"').join(', ') }); }
     l.v3edited = true; APP.touch(l); APP.save(); APP.closeSheet(); APP.render(); };
+  APP.acts.toggleHold = d => { const l = APP.lead(d.id); l.hold = !l.hold; l.holdTouched = true; if (l.hold && !l.holdReason) l.holdReason = 'Held by you.'; APP.touch(l); APP.save(); APP.render(); };
   APP.acts.setDnc = d => { const l = APP.lead(d.id), r = prompt('Do not contact. Reason?', 'Asked not to be contacted'); if (r == null) return; l.dnc = true; l.dncReason = r; APP.touch(l); APP.save(); APP.render(); };
   APP.acts.bigCheat = function (ds) { const l = APP.lead(ds.id); APP.sheet('<div class="big-cheat"><h3>' + esc(l.name) + '</h3><div class="card cheat"><ul>' + C.cheatSheet(APP.S, l, APP.now()).map(x => '<li><span class="ck">' + esc(x.k) + ':</span> ' + esc(x.v) + '</li>').join('') + '</ul></div></div>'); };
   // outcomes: replied, booked, won, lost, no answer. Each one is logged on the lead so nothing sits open.
@@ -203,12 +238,12 @@
   APP.acts.tplPick = function (ds) {
     const l = APP.lead(ds.id), d = APP.latestDoc(l);
     const keys = ['newLead', 'missedCall', 'booking', 'onTheWay', 'thankYou'].concat(d ? [d.type === 'invoice' ? 'invoiceSend' : d.type === 'combo' ? 'comboSend' : 'quoteSend'] : []);
-    APP.sheet('<h3>Message ' + esc(C.first(l.name)) + '</h3><div class="muted sm">Filled in for you. Tap one to open Messages.</div>' + keys.map(k => '<div class="card" data-act="tplSend" data-k="' + k + '" data-id="' + esc(l.id) + '"><div class="k">' + esc(C.TEMPLATE_NAMES[k]) + '</div><div>' + esc(C.message(APP.S, k, l, /Send$/.test(k) ? d : null)) + '</div></div>').join(''));
+    APP.sheet('<h3>Message ' + esc(C.first(l.name)) + '</h3><div class="muted sm">Filled in for you. Tap one to open ' + (C.preferChannel(l) === 'email' ? 'Mail' : 'Messages') + '.</div>' + keys.map(k => '<div class="card" data-act="tplSend" data-k="' + k + '" data-id="' + esc(l.id) + '"><div class="k">' + esc(C.TEMPLATE_NAMES[k]) + '</div><div>' + esc(C.message(APP.S, k, l, /Send$/.test(k) ? d : null)) + '</div></div>').join(''));
   };
   APP.acts.tplSend = function (ds) {
     const l = APP.lead(ds.id); if (!l || l.dnc) return APP.toast('Do not contact.'); const d = /Send$/.test(ds.k) ? APP.latestDoc(l) : null;
     const t = C.message(APP.S, ds.k, l, d);
-    APP.sheet('<h3>' + esc(C.TEMPLATE_NAMES[ds.k]) + '</h3><textarea id="txtBody" rows="5">' + esc(t) + '</textarea><div class="muted sm">Opens Messages on your phone. You press send there.</div><button class="btn pri wide mt" data-act="textGo" data-id="' + esc(l.id) + '" data-k="' + esc(ds.k) + '">Open Messages</button>');
+    const ch = C.preferChannel(l); APP.sheet('<h3>' + esc(C.TEMPLATE_NAMES[ds.k]) + '</h3><textarea id="txtBody" rows="5">' + esc(t) + '</textarea><div class="muted sm">Opens ' + (ch === 'email' ? 'Mail' : 'Messages') + ' on your phone. You press send there.</div><button class="btn pri wide mt" data-act="textGo" data-id="' + esc(l.id) + '" data-k="' + esc(ds.k) + '" data-ch="' + ch + '">' + (ch === 'email' ? 'Open Mail' : 'Open Messages') + '</button>');
   };
 
   // ---------- replies (paste a reply; email replies come from the sync script when it is on) ----------
@@ -285,6 +320,7 @@
     if (!s.brands.length && window.SEED) s.brands = window.SEED.brands();
     s.brands.forEach(b => { if (b.partner == null) b.partner = b.trade === 'hvac' && !/knockout/i.test(b.name); if (/knockout/i.test(b.name)) b.partner = false; });
     if (!s.me.name) s.me.name = 'Bryton';
+    const ver = s.appVer; C.upgrade(s); if (s.appVer !== ver) STORE.save(s);
   };
   window.addEventListener('DOMContentLoaded', () => { APP.boot(); if ('serviceWorker' in navigator && !window.C3_TEST && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {}); });
 })();
