@@ -20,14 +20,44 @@
   APP.views.done = function () {
     const c = C.completed(APP.S, APP.now()), chip = (it, which) => '<button class="chip ask ' + it[which].replace(' ', '-') + '" data-act="askCycle" data-lead="' + esc(it.leadId) + '" data-key="' + esc(it.key) + '" data-which="' + which + '">' + (which === 'review' ? 'Review: ' : 'Referral: ') + esc(it[which]) + '</button>';
     let h = '<h2>Completed</h2><section class="tiles two"><div class="tile"><div class="k">Paid, all time</div><div class="tv" id="doneTotal">' + C.money(c.total) + '</div><div class="muted sm">' + c.count + ' job' + (c.count === 1 ? '' : 's') + '</div></div><div class="tile"><div class="k">Paid this month</div><div class="tv" id="doneMonth">' + C.money(c.month) + '</div><div class="muted sm">' + c.monthCount + ' job' + (c.monthCount === 1 ? '' : 's') + '</div></div></section>';
-    h += '<div class="muted sm">Tap Review or Referral to mark it asked, then done. This only keeps track. Nothing is sent.</div>';
-    h += c.items.length ? c.items.map(it => '<div class="card done" data-key="' + esc(it.key) + '"><div class="row"><div class="grow" data-act="go" data-v="lead" data-id="' + esc(it.leadId) + '"><b>' + esc(it.name) + '</b><div class="muted">' + esc(it.what) + ' · ' + esc(C.niceDay(it.date)) + (it.method ? ' · ' + esc(it.method) : '') + (it.no ? ' · ' + esc(it.no) : '') + '</div></div><div class="amt">' + C.money(it.amt) + '</div></div><div class="chips">' + chip(it, 'review') + chip(it, 'referral') + '</div></div>').join('') : '<div class="empty">No paid jobs yet.</div>';
+    h += '<div class="muted sm">Ask the same day a job is paid. The button opens Messages with the text ready. You tap Send. Nothing is sent from the app.</div>';
+    h += c.items.length ? c.items.map(it => {
+      const pending = it.review === 'not asked' || it.referral === 'not asked';
+      const asked = it.review === 'asked' || it.referral === 'asked';
+      return '<div class="card done" data-key="' + esc(it.key) + '"><div class="row"><div class="grow" data-act="go" data-v="lead" data-id="' + esc(it.leadId) + '"><b>' + esc(it.name) + '</b><div class="muted">' + esc(it.what) + ' · ' + esc(C.niceDay(it.date)) + (it.method ? ' · ' + esc(it.method) : '') + (it.no ? ' · ' + esc(it.no) : '') + '</div></div><div class="amt">' + C.money(it.amt) + '</div></div><div class="chips">' + chip(it, 'review') + chip(it, 'referral') + '</div>' +
+        (pending ? '<button class="btn sm pri wide mt" data-act="askSend" data-key="' + esc(it.key) + '" data-lead="' + esc(it.leadId) + '">Send review + referral ask</button>' : '') +
+        (asked ? '<button class="lnk" data-act="askUndo" data-key="' + esc(it.key) + '" data-lead="' + esc(it.leadId) + '">Undo ask</button>' : '') + '</div>';
+    }).join('') : '<div class="empty">No paid jobs yet.</div>';
     return h;
   };
   APP.acts.askCycle = function (d) {
     const l = APP.lead(d.lead); if (!l) return; l.asks = l.asks || {}; const a = l.asks[d.key] = l.asks[d.key] || {};
     const it = C.completed(APP.S, APP.now()).items.find(x => x.key === d.key && x.leadId === d.lead); const cur = (it && it[d.which]) || 'not asked';
     a[d.which] = C.ASKS[(C.ASKS.indexOf(cur) + 1) % C.ASKS.length]; APP.touch(l); APP.save(); APP.render();
+  };
+
+  APP.acts.askSend = function (d) {
+    const lead = APP.lead(d.lead); if (!lead) return;
+    const it = C.completed(APP.S, APP.now()).items.find(x => x.key === d.key) || { key: d.key, trade: C.leadTrade(lead), leadId: lead.id };
+    const a = C.reviewAsk(APP.S, lead, it);
+    APP._ask = { key: d.key, leadId: lead.id, href: a.href, body: a.body };
+    APP.sheet('<h3>Review + referral ask</h3><div class="muted sm">Opens Messages with this text. You tap Send. Nothing is sent from the app.</div>' +
+      (a.missing ? '<div class="warn mt">No Google review link yet. Add it once in Message templates so the text includes your link.</div>' : '') +
+      '<div class="msgpv" id="askPreview">' + esc(a.body) + '</div>' +
+      '<button class="btn pri wide mt" data-act="askOpen">Open Messages</button>' +
+      (a.missing ? '<button class="btn wide mt" data-act="go" data-v="templates">Add review link</button>' : '') +
+      (lead.phone ? '' : '<div class="muted sm mt">No phone on file. The text is still ready to copy.</div>'));
+  };
+  APP.acts.askOpen = function () {
+    const a = APP._ask; if (!a) return;
+    const lead = APP.lead(a.leadId); if (!lead) return;
+    APP.open(a.href);
+    C.markAsked(lead, a.key, APP.now(), a.body);
+    APP.save(); APP.closeSheet(); APP.render(); APP.toast('Marked as asked. Undo is on the card.');
+  };
+  APP.acts.askUndo = function (d) {
+    const lead = APP.lead(d.lead); if (!lead) return;
+    C.undoAsked(lead, d.key); APP.save(); APP.render(); APP.toast('Ask undone. Nothing was sent.');
   };
   // ---------- Blocked time (personal days stay off Today but still block booking) + standing limits ----------
   APP.views.blocks = function () {
@@ -370,7 +400,9 @@
     const S = APP.S, T = S.settings.templates || {}, ex = Object.values(S.leads).find(l => l.name && l.phone) || { name: 'Ann Lee', need: 'No heat' };
     const exd = Object.values(S.docs).find(d => C.hasQuote(d) && d.options.length > 1);
     let h = '<button class="back" data-act="back" data-v="more">‹ More</button><h2>Message templates</h2><div class="muted sm">Fields: {first} {brand} {me_name} {options_short} {bal} {pay} {booking_day} {booking_time} {review_link} {need_part} {sig}. A sentence with a blank field is left out.</div>' +
-      '<label>Google review link<input data-rv value="' + esc(S.settings.reviewLink || '') + '" placeholder="https://g.page/r/..."></label>';
+      '<label>Bee\'s Google review link<input data-rv value="' + esc((S.settings.reviewLinks && S.settings.reviewLinks.hvac) || S.settings.reviewLink || '') + '" placeholder="https://g.page/r/..."></label>' +
+      '<label>Knockout Google review link<input data-rvk value="' + esc((S.settings.reviewLinks && S.settings.reviewLinks.plumbing) || '') + '" placeholder="https://g.page/r/..."></label>' +
+      '<div class="muted sm">Paste once from your Google Business Profile (Ask for reviews). It goes in the thank-you text. Leave it blank and the ask still goes out, just without a link.</div>';
     Object.keys(C.TEMPLATES).forEach(k => { h += '<div class="card"><div class="k">' + esc(C.TEMPLATE_NAMES[k]) + '</div><textarea rows="3" data-tp="' + k + '">' + esc(T[k] || C.TEMPLATES[k]) + '</textarea><div class="muted sm" data-tpx="' + k + '">' + esc(C.message(S, k, ex, /Send$/.test(k) ? exd : null)) + '</div></div>'; });
     const TT = S.settings.touchTexts || {}, lbl = ['Day 2', 'Day 5', 'Day 10', 'Day 21', 'Monthly'];
     ['quote', 'invoice'].forEach(kind => { h += '<h3 class="sec">Follow-up texts: ' + (kind === 'quote' ? 'open quotes' : 'amount due') + '</h3>'; lbl.forEach((t, i) => { h += '<div class="card"><div class="k">' + t + '</div><textarea rows="2" data-tt="' + kind + '" data-i="' + i + '">' + esc((TT[kind] || [])[i] || APP.defaultTouch(kind, i)) + '</textarea></div>'; }); });
@@ -379,7 +411,8 @@
   APP.defaultTouch = (kind, i) => window.C3_TOUCH[kind][i];
   document.addEventListener('input', e => {
     if (APP.view !== 'templates') return; const t = e.target, S = APP.S;
-    if (t.dataset.rv != null) S.settings.reviewLink = t.value.trim();
+    if (t.dataset.rv != null) { S.settings.reviewLink = t.value.trim(); S.settings.reviewLinks = S.settings.reviewLinks || {}; S.settings.reviewLinks.hvac = t.value.trim(); }
+    else if (t.dataset.rvk != null) { S.settings.reviewLinks = S.settings.reviewLinks || {}; S.settings.reviewLinks.plumbing = t.value.trim(); }
     else if (t.dataset.tp) { S.settings.templates = S.settings.templates || {}; S.settings.templates[t.dataset.tp] = t.value; const ex = Object.values(S.leads).find(l => l.name && l.phone) || { name: 'Ann Lee' }; const px = $('[data-tpx="' + t.dataset.tp + '"]'); if (px) px.textContent = C.message(S, t.dataset.tp, ex, null); }
     else if (t.dataset.tt) { S.settings.touchTexts = S.settings.touchTexts || {}; const a = S.settings.touchTexts[t.dataset.tt] = (S.settings.touchTexts[t.dataset.tt] || window.C3_TOUCH[t.dataset.tt].slice()); a[+t.dataset.i] = t.value; }
     else return; clearTimeout(APP._ts); APP._ts = setTimeout(() => APP.save(), 300);
