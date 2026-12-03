@@ -326,6 +326,12 @@
     const st = blankState(opts.tenant || 'bees');
     st.settings = st.settings || {};
     if (crm.schedule_notes) st.settings.scheduleNotes = crm.schedule_notes;
+    const rv = J(d.mt_review_link, {});
+    if (rv && typeof rv === 'object' && !Array.isArray(rv)) {
+      st.settings.reviewLinks = st.settings.reviewLinks || {};
+      Object.keys(rv).forEach(k => { if (rv[k]) st.settings.reviewLinks[k] = String(rv[k]).trim(); });
+      if (rv.hvac && !st.settings.reviewLink) st.settings.reviewLink = String(rv.hvac).trim();
+    }
     st.importedAt = opts.now || Date.now(); st.importedFrom = 'v2 ' + (opts.app || '');
     const counts = { leads: 0, quotes: 0, invoices: 0, outreach: 0, touches: 0, ladders: 0, dnc: 0, jobs: 0, payouts: 0 };
     leadsIn.forEach(l => {
@@ -662,11 +668,44 @@
     if (lastOutTextDay(lead) === day) return true;
     return (lead.touches || []).some(t => t && !t.done && !t.removed && t.date === day && !/^(email|mail)$/i.test(t.channel || t.ch || 'text'));
   }
-  function reviewAskText(state, lead) {
+  function reviewLinkOf(state, trade) {
+    trade = String(trade || 'hvac').toLowerCase();
+    const links = (state && state.settings && state.settings.reviewLinks) || {};
+    const brand = ((state && state.brands) || []).find(b => String(b.trade).toLowerCase() === trade);
+    return String((brand && brand.review) || links[trade] || (state && state.settings && state.settings.reviewLink) || '').trim();
+  }
+  function smsHref(phone, body) {
+    const d = digits(phone);
+    return 'sms:' + (d ? '+1' + d : '') + (body ? '&body=' + encodeURIComponent(body) : '');
+  }
+  function reviewAsk(state, lead, item) {
+    const trade = String((item && item.trade) || leadTrade(lead) || 'hvac').toLowerCase();
+    const isKo = trade === 'plumbing' || /knockout/i.test((item && (item.brand || item.what)) || '');
+    const brand = isKo ? (brandName(state, 'plumbing') || 'Knockout Plumbing') : (brandName(state, trade) || "Bee's Service and AC");
     const firstName = first(lead && lead.name) || 'there';
-    const body = message(state, 'thankYou', lead) || ('Thanks again ' + firstName + ', I appreciate you!');
-    const extra = ' If you know someone who needs a heater or AC, send them my way.';
-    return (body.replace(/\s+$/, '') + extra).replace(/\s+/g, ' ').trim();
+    const me = first((state && state.me && state.me.name) || 'Bryton');
+    const link = reviewLinkOf(state, isKo ? 'plumbing' : (trade || 'hvac'));
+    const referral = isKo ? 'If you know someone who needs a plumber, send them my way.' : 'If you know someone who needs a heater or AC, send them my way.';
+    let body = 'Thanks again ' + firstName + ', I appreciate you having ' + brand + ' out.';
+    body += link ? ' If you have a minute, a quick review really helps: ' + link : ' If you have a minute, a quick Google review really helps.';
+    body += ' ' + referral + ' - ' + me;
+    body = body.replace(/With partner New Era[^.]*\.?/gi, '').replace(/\s+/g, ' ').trim();
+    return { body, link, brand, trade: isKo ? 'plumbing' : trade, missing: !link, href: smsHref(lead && lead.phone, body) };
+  }
+  function reviewAskText(state, lead, item) { return reviewAsk(state, lead, item).body; }
+  function markAsked(lead, key, now, text) {
+    if (!lead || !key) return null;
+    lead.asks = lead.asks || {};
+    lead.asks[key] = Object.assign({}, lead.asks[key], { review: 'asked', referral: 'asked' });
+    const e = { at: now == null ? Date.now() : now, dir: 'out', ch: 'text', text: text || 'Review and referral ask', kind: 'review', askKey: key };
+    lead.log = (lead.log || []).concat([e]);
+    (lead.touches || []).forEach(t => { if (t && !t.done && !t.removed && (t.kind === 'review' || /review/i.test(t.text || ''))) t.done = true; });
+    return e;
+  }
+  function undoAsked(lead, key) {
+    if (!lead || !key) return;
+    if (lead.asks && lead.asks[key]) { lead.asks[key].review = 'not asked'; lead.asks[key].referral = 'not asked'; }
+    lead.log = (lead.log || []).filter(e => !(e && e.askKey === key && e.kind === 'review'));
   }
   function queueReviewTouch(state, lead, now) {
     if (!lead || lead.dnc || lead.do_not_contact) return null;
@@ -896,14 +935,59 @@
     return 'lead';
   }
   const KIT = { bounce: 'Bounce revival', pm: 'Property managers and realtors', past: 'Past customers', lead: 'New lead' };
+  // Display-only: strip file paths, file names, batch ids, raw status strings and anything cut off mid-word. Stored notes stay as they are.
+  function sanitizeDisplay(s) {
+    let t = String(s || '');
+    t = t.replace(/https?:\/\/\S+/gi, ' ');
+    t = t.replace(/(?:file:\/\/)?(?:\/[\w.+-]+)+\.\w{1,8}/gi, ' ');
+    t = t.replace(/\b[\w.-]+\.(csv|md|txt|json|log|html|js|pdf)\b/gi, ' ');
+    t = t.replace(/\bbatch[-_][\w.-]+/gi, ' ');
+    t = t.replace(/\bStatus:\s*[^.\n]*/gi, ' ');
+    t = t.replace(/\bUrgency:\s*\w+/gi, ' ');
+    t = t.replace(/\(\s*[,;]*\s*\)/g, ' ');
+    t = t.replace(/\s+/g, ' ').trim();
+    t = t.replace(/\s+\S*[-\u2013\u2014/]$/, '');
+    return t;
+  }
+  function cityOf(l) {
+    if (l && l.city) return String(l.city).trim();
+    const parts = String((l && (l.address || l.area)) || '').split(',').map(x => x.trim()).filter(Boolean);
+    if (!parts.length) return '';
+    if (parts.length >= 3) return parts[parts.length - 2].replace(/\s+[A-Z]{2}\s+\d{5}.*$/, '').trim();
+    if (parts.length === 2) {
+      if (/^[A-Z]{2}\b/.test(parts[1]) || /california/i.test(parts[1])) return parts[0];
+      return parts[1].replace(/\s+[A-Z]{2}\s*\d*.*$/, '').trim();
+    }
+    return /\d/.test(parts[0]) ? '' : parts[0];
+  }
   function lastTouchText(l) {
-    const lo = lastOut(l), li = lastIn(l), m = /emailed (\d{4}-\d{2}-\d{2})/i.exec(l.notes || '');
-    const t = Math.max(lo, li);
-    if (t) return (li > lo ? 'They replied ' : 'We reached out ') + niceDay(dayOf(t));
+    const outs = (l.log || []).filter(e => e.dir === 'out' && !e.test);
+    const ins = (l.log || []).filter(e => e.dir === 'in');
+    const lastO = outs.reduce((m, e) => (!m || e.at > m.at) ? e : m, null);
+    const lastI = ins.reduce((m, e) => (!m || e.at > m.at) ? e : m, null);
+    if (lastI && (!lastO || lastI.at > lastO.at)) return 'They replied ' + niceDay(dayOf(lastI.at));
+    if (lastO) {
+      const ch = String(lastO.ch || lastO.channel || '') + ' ' + String(lastO.text || '');
+      const verb = /email|e-?mail/i.test(ch) ? 'Emailed' : /call|phone|vm|voice/i.test(ch) ? 'Called' : /text|sms/i.test(ch) ? 'Texted' : 'We reached out';
+      return verb + ' ' + niceDay(dayOf(lastO.at));
+    }
+    const m = /emailed (\d{4}-\d{2}-\d{2})/i.exec(l.notes || '');
     if (m) return 'Emailed ' + niceDay(m[1]);
-    if (/bounce/i.test(l.notes || '')) return 'Email bounced (Dec 1 sweep)';
+    if (/bounce/i.test(l.notes || l.tags || l.source || '')) return 'Email bounced (Dec 1 sweep)';
     return 'No contact logged yet';
   }
+  function shortNeed(l) {
+    const n = String((l && l.notes) || '');
+    let need = '';
+    const m = /Need:\s*([^.\n]+)/i.exec(n);
+    if (m) need = m[1];
+    else if (l && l.need && !/^(other|n\/?a|none|unknown|-)$/i.test(String(l.need).trim())) need = String(l.need).replace(/^Vendor pitch:\s*/i, '');
+    need = sanitizeDisplay(need);
+    if (need.indexOf('/') >= 0) need = need.split('/')[0].trim();
+    if (need.length > 72) need = need.slice(0, 72).replace(/\s+\S*$/, '').replace(/[,;:]$/, '');
+    return need;
+  }
+  function callInfo(l) { return { phone: (l && l.phone) || '', city: cityOf(l), last: lastTouchText(l), need: shortNeed(l) }; }
   function callBrief(state, l) {
     const kind = leadKind(l), n = String(l.notes || ''), nm = String(l.name || '');
     const parts = String(l.address || '').split(',').map(x => x.trim()).filter(Boolean);
@@ -923,7 +1007,8 @@
     b.push({ k: 'Why', v: rec[kind] && rec[kind].why || sales.why });
     b.push({ k: 'Offer', v: rec[kind] && rec[kind].offer || sales.offer });
     b.push({ k: 'Ask', v: rec[kind] && rec[kind].ask || sales.ask });
-    const info = { company: nm, contact: who, phone: l.phone || '', address: l.address || '', source: [l.source, l.tags || (l.legacy && l.legacy.tags)].filter(Boolean).join(' · '), last: lastTouchText(l), notes: n.split('\n').filter(x => !/^\d{4}-\d{2}-\d{2} /.test(x)).join(' ').replace(/\s+/g, ' ').slice(0, 200) };
+    const info = callInfo(l);
+    info.company = nm; info.contact = who; info.address = info.city; info.source = ''; info.notes = '';
     return { kind, kit: KIT[kind], bullets: b, info };
   }
   const OUTCOMES = { noanswer: 'No answer', voicemail: 'Left voicemail', interested: 'Interested (book)', notinterested: 'Not interested', dnc: 'Do not contact' };
@@ -974,8 +1059,8 @@
     hasQuote, hasInvoice, creditAmt, optionPrice, optionTotal, invoiceTotal, paidAmt, tipAmt, balance, brandOf, isKnockout, partnerOptions, partnerLine,
     optionRange, openAmount, isOpen, isSent, sentDay, ladderOrigin, stepDays, ladderDates, touchText, leadAgenda, nextTouchFor, lastOutTextDay, lastOutMsgDay, board, minsSince, waitLabel,
     lastIn, lastOut, RULES, rules, zoneOf, roundClean, laborPrice, partnerPrice, zonePrice, priceSuggest, sim, TEMPLATES, TEMPLATE_NAMES, tpl, fillDrop, msgCtx, message, clock, chaseList, cheatSheet, digits, prettyPhone, isMe, uid, migrate, blankState, nextNo, parseCSV, csvLeads, fill, first, realPayments,
-    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust, shortName, textWho, defaultQuoteOptions, GBB_TIERS, queueReviewTouch, reviewAskText, effortCount, addEffort, effortBucket, EFFORT_TARGET, scheduleNotes, scheduleWarn,
-    pipeline, STAGES, STAGE_NAME, tradeOf, leadTrade, leadQuotes, leadCommit, paidDiagnostic, statusLine, limits, blocks, scheduled, conflicts, weekStrip, callBrief, callOutcome, OUTCOMES, leadKind, bizDaysAfter, completed, ASKS };
+    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust, shortName, textWho, defaultQuoteOptions, GBB_TIERS, queueReviewTouch, reviewAskText, reviewAsk, reviewLinkOf, markAsked, undoAsked, smsHref, effortCount, addEffort, effortBucket, EFFORT_TARGET, scheduleNotes, scheduleWarn,
+    pipeline, STAGES, STAGE_NAME, tradeOf, leadTrade, leadQuotes, leadCommit, paidDiagnostic, statusLine, limits, blocks, scheduled, conflicts, weekStrip, callBrief, callInfo, sanitizeDisplay, cityOf, shortNeed, lastTouchText, callOutcome, OUTCOMES, leadKind, bizDaysAfter, completed, ASKS };
   API.TOUCH = TOUCH;
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else { root.C3 = API; root.C3_TOUCH = TOUCH; }
 })(typeof self !== 'undefined' ? self : this);

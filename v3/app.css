@@ -55,3 +55,6 @@ html,body{overflow-x:hidden;max-width:100%}#main{overflow-wrap:anywhere}.li span
 .chip.ask{font-size:13px}.chip.ask.asked{background:#fff4e0;border-color:#f0c070}.chip.ask.done{background:#e3f4e8;border-color:#8fcca0}.card.won{border-left:4px solid #2e9d5b}
 #bkWarn ul{margin:6px 0 0;padding-left:18px}
 .tag.trade{background:#e8eefc;color:#1d3f8f;text-transform:none;font-weight:600}.nx{margin-top:3px;color:#0b3b6f}
+.msgpv{white-space:pre-wrap;background:#f5f7fa;border:1px solid var(--line);border-radius:12px;padding:12px;font-size:16px;line-height:1.4;margin:10px 0}
+.card.done .btn.wide{margin-top:8px}
+.warn{background:#fff4e0;border:1px solid #f0c070;border-radius:10px;padding:8px 10px;font-size:14px}

@@ -110,7 +110,7 @@
     return '<div class="card call pair" id="call-' + esc(l.id) + '"' + (p ? ' data-lead="' + esc(p.leadId) + '" data-trade="' + esc(p.trade) + '"' : '') + '><div class="row"><div class="grow" data-act="callToggle" data-id="' + esc(l.id) + '"><b>' + esc(l.name) + '</b><div class="muted clip">' + esc(br.kit) + ' · ' + esc(i.last) + '</div></div>' +
       (l.phone ? '<a class="btn sm" href="' + APP.telHref(l.phone) + '" data-act="callLead" data-id="' + esc(l.id) + '">Call</a>' : '') + '<button class="chev" data-act="callToggle" data-id="' + esc(l.id) + '" aria-label="Details">' + (open ? '▴' : '▾') + '</button></div>' +
       '<div class="callx' + (open ? '' : ' hide') + '"><ul class="bul">' + br.bullets.map(x => '<li><b>' + esc(x.k) + '</b> ' + esc(x.v) + '</li>').join('') + '</ul>' +
-      '<div class="cinfo muted sm"><div>' + esc([i.phone && C.prettyPhone(i.phone), i.address].filter(Boolean).join(' · ')) + '</div><div>' + esc(i.source) + '</div><div>Last touch: ' + esc(i.last) + '</div>' + (i.notes ? '<div>' + esc(i.notes) + '</div>' : '') + '</div>' +
+      '<div class="cinfo muted sm"><div>' + esc([i.phone && C.prettyPhone(i.phone), i.city].filter(Boolean).join(' · ')) + '</div><div>Last touch: ' + esc(i.last) + '</div>' + (i.need ? '<div>Need: ' + esc(i.need) + '</div>' : '') + '</div>' +
       '<div class="outs">' + ['noanswer', 'voicemail', 'interested', 'notinterested', 'dnc'].map(k => '<button class="btn sm' + (k === 'interested' ? ' pri' : k === 'dnc' ? ' warnb' : '') + '" data-act="callOut" data-k="' + k + '" data-id="' + esc(l.id) + '">' + esc(C.OUTCOMES[k]) + '</button>').join('') + '</div>' +
       '<button class="lnk" data-act="go" data-v="lead" data-id="' + esc(l.id) + '">Open lead ›</button></div></div>';
   }
