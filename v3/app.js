@@ -181,7 +181,7 @@
       '<div class="tt">' + esc(n.text) + '</div><div class="row gap"><button class="btn pri grow" data-act="sendTouch" data-lead="' + esc(l.id) + '" data-doc="' + esc(n.docId) + '" data-step="' + n.step + '" data-cid="' + esc(n.customId) + '">' + verb + ' ' + esc(C.textWho(l)) + '</button>' +
       (d ? '<button class="btn" data-act="resend" data-id="' + esc(d.id) + '">Send PDF again</button>' : '') + '</div></div>';
   }
-  // one tap: opens Messages with the text from Bryton's phone, logs it, marks the touch done
+  // v3.0.9: same sheet as the review ask - preview first, Open Messages opens sms:/mailto:, then mark sent with Undo. Nothing is sent from the app.
   APP.acts.sendTouch = function (ds) {
     const l = APP.lead(ds.lead); if (!l || l.dnc) return APP.toast('Do not contact.');
     if (C.leadHeld(l)) return APP.toast('This lead is on hold.');
@@ -189,23 +189,39 @@
     const ag = C.leadAgenda(APP.S, l, APP.now()).find(it => it.docId === (ds.doc || '') && String(it.step) === ds.step && it.customId === (ds.cid || ''));
     if (!ag) return APP.toast('Nothing due.');
     const ch = C.preferChannel(l);
-    if (ch === 'email') {
+    const d0 = ag.docId ? APP.doc(ag.docId) : null;
+    const subj = d0 ? (APP.typeName(d0) + ' ' + d0.no) : '';
+    const href = ch === 'email' ? APP.mailHref(l.email, subj, ag.text) : APP.smsHref(l.phone, ag.text);
+    APP._touch = { lead: l.id, doc: ag.docId || '', step: String(ag.step), cid: ag.customId || '', href: href, ch: ch, body: ag.text };
+    APP.sheet('<h3>' + (ch === 'email' ? 'Email ' : 'Text ') + esc(C.textWho(l)) + '</h3><div class="muted sm">Opens ' + (ch === 'email' ? 'Mail' : 'Messages') + ' with this text. You tap Send. Nothing is sent from the app.</div>' +
+      '<div class="msgpv" id="touchPreview">' + esc(ag.text) + '</div>' +
+      '<button class="btn pri wide mt" data-act="touchOpen">Open ' + (ch === 'email' ? 'Mail' : 'Messages') + '</button>' +
+      ((ch === 'email' ? l.email : l.phone) ? '' : '<div class="muted sm mt">No ' + (ch === 'email' ? 'email' : 'phone') + ' on file. The text is still ready to copy.</div>'));
+  };
+  APP.acts.touchOpen = function () {
+    const t = APP._touch; if (!t) return;
+    const l = APP.lead(t.lead); if (!l || l.dnc) { APP.closeSheet(); return APP.toast('Do not contact.'); }
+    if (C.leadHeld(l)) { APP.closeSheet(); return APP.toast('This lead is on hold.'); }
+    if (C.lastOutMsgDay(l) === C.today(APP.now())) { APP.closeSheet(); return APP.toast('Already messaged today. Next one tomorrow.'); }
+    const ag = C.leadAgenda(APP.S, l, APP.now()).find(it => it.docId === (t.doc || '') && String(it.step) === String(t.step) && it.customId === (t.cid || ''));
+    if (!ag) { APP.closeSheet(); return APP.toast('Nothing due.'); }
+    if (t.ch === 'email') {
+      APP.lastMail = t.href;
+      APP.open(t.href);
       const d0 = ag.docId ? APP.doc(ag.docId) : null;
-      const subj = d0 ? (APP.typeName(d0) + ' ' + d0.no) : '';
-      APP.lastMail = APP.mailHref(l.email, subj, ag.text);
-      APP.open(APP.lastMail);
       if (d0 && window.DOCPDF && navigator.canShare && !window.C3_TEST) {
         try { const file = DOCPDF.file(APP.S, d0); navigator.share({ files: [file], text: ag.text, title: file.name.replace(/\.pdf$/, '') }); } catch (e) {}
       }
-    } else APP.open(APP.smsHref(l.phone, ag.text));
+    } else APP.open(t.href);
     const d = ag.docId ? APP.doc(ag.docId) : null, at = APP.now();
     const before = JSON.stringify({ l, d });
     if (d && ag.step >= 0) { d.touches = d.touches || []; d.touches.push({ step: ag.step, date: C.today(at), at, text: ag.text }); APP.touch(d); }
-    if (ag.customId) { const t = (l.touches || []).find(x => x.id === ag.customId); if (t) t.done = C.stampOf(at); }
+    if (ag.customId) { const x = (l.touches || []).find(y => y.id === ag.customId); if (x) x.done = C.stampOf(at); }
     APP.logOut(l, 'touch', ag.text, { doc: ag.docId || '', step: ag.step });
-    APP.save(); APP.render();
+    APP.save(); APP.closeSheet(); APP.render();
     APP.toast('Logged the text to ' + C.first(l.name) + '.', () => { const o = JSON.parse(before); APP.S.leads[l.id] = o.l; if (d) APP.S.docs[d.id] = o.d; APP.save(); });
   };
+
   APP.acts.callLead = function (ds, el) { const l = APP.lead(ds.id); APP.open(el.getAttribute('href')); APP.logOut(l, 'call', 'Called'); APP.save(); APP.render(); };
 
   // ---------- leads ----------
