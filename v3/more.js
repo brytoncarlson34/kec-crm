@@ -22,11 +22,11 @@
     let h = '<h2>Completed</h2><section class="tiles two"><div class="tile"><div class="k">Paid, all time</div><div class="tv" id="doneTotal">' + C.money(c.total) + '</div><div class="muted sm">' + c.count + ' job' + (c.count === 1 ? '' : 's') + '</div></div><div class="tile"><div class="k">Paid this month</div><div class="tv" id="doneMonth">' + C.money(c.month) + '</div><div class="muted sm">' + c.monthCount + ' job' + (c.monthCount === 1 ? '' : 's') + '</div></div></section>';
     h += '<div class="muted sm">Ask the same day a job is paid. The button opens Messages with the text ready. You tap Send. Nothing is sent from the app.</div>';
     h += c.items.length ? c.items.map(it => {
-      const pending = it.review === 'not asked' || it.referral === 'not asked';
-      const asked = it.review === 'asked' || it.referral === 'asked';
+      const pending = !it.asked;   // v3.0.8: once an ask is marked asked (any channel) the send button is gone, so a second ask can't go out
+      const asked = it.asked;
       return '<div class="card done" data-key="' + esc(it.key) + '"><div class="row"><div class="grow" data-act="go" data-v="lead" data-id="' + esc(it.leadId) + '"><b>' + esc(it.name) + '</b><div class="muted">' + esc(it.what) + ' · ' + esc(C.niceDay(it.date)) + (it.method ? ' · ' + esc(it.method) : '') + (it.no ? ' · ' + esc(it.no) : '') + '</div></div><div class="amt">' + C.money(it.amt) + '</div></div><div class="chips">' + chip(it, 'review') + chip(it, 'referral') + '</div>' +
         (pending ? '<button class="btn sm pri wide mt" data-act="askSend" data-key="' + esc(it.key) + '" data-lead="' + esc(it.leadId) + '">Send review + referral ask</button>' : '') +
-        (asked ? '<button class="lnk" data-act="askUndo" data-key="' + esc(it.key) + '" data-lead="' + esc(it.leadId) + '">Undo ask</button>' : '') + '</div>';
+        (asked ? '<div class="row gap mt"><span class="tag green asklock" data-asked="1">' + esc(it.askLabel) + '</span><button class="lnk grow" data-act="askUndo" data-key="' + esc(it.key) + '" data-lead="' + esc(it.leadId) + '">Undo (marked by mistake)</button></div>' : '') + '</div>';
     }).join('') : '<div class="empty">No paid jobs yet.</div>';
     return h;
   };
@@ -39,6 +39,7 @@
   APP.acts.askSend = function (d) {
     const lead = APP.lead(d.lead); if (!lead) return;
     const it = C.completed(APP.S, APP.now()).items.find(x => x.key === d.key) || { key: d.key, trade: C.leadTrade(lead), leadId: lead.id };
+    if (it.asked) { APP.toast(it.askLabel + '. Undo it first if that was a mistake.'); return; }
     const a = C.reviewAsk(APP.S, lead, it);
     APP._ask = { key: d.key, leadId: lead.id, href: a.href, body: a.body };
     APP.sheet('<h3>Review + referral ask</h3><div class="muted sm">Opens Messages with this text. You tap Send. Nothing is sent from the app.</div>' +
@@ -51,6 +52,8 @@
   APP.acts.askOpen = function () {
     const a = APP._ask; if (!a) return;
     const lead = APP.lead(a.leadId); if (!lead) return;
+    const cur = C.completed(APP.S, APP.now()).items.find(x => x.key === a.key);
+    if (cur && cur.asked) { APP.closeSheet(); APP.render(); APP.toast(cur.askLabel + '. Not sent again.'); return; }
     APP.open(a.href);
     C.markAsked(lead, a.key, APP.now(), a.body);
     APP.save(); APP.closeSheet(); APP.render(); APP.toast('Marked as asked. Undo is on the card.');
@@ -316,8 +319,21 @@
       let ne = 0; const DEAD = ['superseded', 'closed', 'void'];
       Object.values(s.docs).forEach(d => { const k = keep.docs[d.id]; if (k && DEAD.includes(d.status) && !DEAD.includes(k.status) && !(k.payments || []).length) { k.status = d.status; if (d.supersededBy) k.supersededBy = d.supersededBy; if (d.closedReason) k.closedReason = d.closedReason; ne++; } });
       Object.values(s.leads).forEach(l => { const k = keep.leads[l.id]; if (!k) return; (l.touches || []).forEach(t => { const kt = (k.touches || []).find(x => x.id === t.id); if (kt && t.removed && !kt.removed) { kt.removed = t.removed; kt.status = t.status || kt.status; ne++; } }); });
+      // v3.0.8: Gmail-logged outreach and posts, review asks marked by email, and server-corrected bot lines come in one way. Nothing here overwrites v3 work.
+      let ng = 0; const have = {}; keep.effortLedger = keep.effortLedger || []; keep.effortLedger.forEach(e => { have[e.id] = 1; });
+      (s.effortLedger || []).forEach(e => { if (!have[e.id]) { keep.effortLedger.push(e); ng++; } });
+      Object.values(s.leads).forEach(l => {
+        const k = keep.leads[l.id]; if (!k) return; k.log = k.log || [];
+        (l.log || []).forEach(x => {
+          if (!x.legacyId) return; const kx = k.log.find(y => y.legacyId === x.legacyId);
+          if (!kx) { if (x.gid || /^O-AUTO-/.test(x.legacyId)) { k.log.push(x); ng++; } }
+          else { if (x.gid && !kx.gid) { kx.gid = x.gid; kx.ch = x.ch; ng++; } if (x.fixed && kx.dir !== x.dir) { kx.dir = x.dir; ng++; } }
+        });
+        k.log.sort((a, b) => a.at - b.at);
+        Object.keys(l.asks || {}).forEach(key => { const a = l.asks[key]; if (a && (a.review === 'asked' || a.review === 'done') && !(k.asks && k.asks[key] && (k.asks[key].undone || k.asks[key].review !== 'not asked'))) { k.asks = k.asks || {}; k.asks[key] = a; ng++; } });   // an ask this phone undid on purpose stays undone
+      });
       Object.values(s.docs).forEach(d => { if (!keep.docs[d.id]) { const nb = keep.brands.find(x => x.trade === d.trade) || keep.brands[0]; d.brandId = nb.id; keep.docs[d.id] = d; nd++; } });
-      keep.migration = Object.assign({}, s.migration, { added: { leads: nl, docs: nd, ended: ne } }); C.upgrade(keep); STORE.save(keep); APP.S = keep;
+      keep.migration = Object.assign({}, s.migration, { added: { leads: nl, docs: nd, ended: ne, logged: ng } }); C.upgrade(keep); STORE.save(keep); APP.S = keep;
       if (!silent) APP.toast('Pulled again: ' + nl + ' new leads, ' + nd + ' new quotes or invoices.');
       return keep;
     }
