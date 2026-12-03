@@ -11,14 +11,44 @@
     const item = (v, t, sub) => '<div class="card row" data-act="go" data-v="' + v + '"><div class="grow"><b>' + t + '</b><div class="muted sm">' + sub + '</div></div><span>›</span></div>';
     return '<h2>More</h2>' + item('capture', 'Get leads', 'Request form link and QR per trade, CSV import') + item('pricebook', 'Price book', s.pricebook.length + ' items, starred favorites, good / better / best sets') +
       item('rules', 'Pricing rules', esc(C.money(C.rules(s).labor)) + '/hr · heater check ' + C.money(C.rules(s).heaterCheck.in) + '/' + C.money(C.rules(s).heaterCheck.out) + ' · partner +' + C.rules(s).cushionPct + '%') + item('templates', 'Message templates', 'Quote send, follow-ups, booking, thank-you, missed call') + item('forms', 'Forms', (s.forms || []).length + ' forms. Build one or upload a PDF or photo') + item('settings', 'Business and me', s.brands.map(b => esc(b.name)).join(', ')) +
-      item('data', 'Your data', 'Stored on this phone. Export, restore, sync') +
+      item('blocks', 'Blocked time', 'Personal days and limits. Kept off Today, still stops double booking') + item('data', 'Your data', 'Stored on this phone. Export, restore, sync') +
       '<div class="muted sm mt">KEG CRM v' + esc(window.C3_VERSION || '') + ' · Shop: ' + esc(s.tenant.name || s.tenant.id) + '</div>';
   };
+
+
+  // ---------- Completed: paid jobs, review and referral ask status (nothing is sent from here) ----------
+  APP.views.done = function () {
+    const c = C.completed(APP.S, APP.now()), chip = (it, which) => '<button class="chip ask ' + it[which].replace(' ', '-') + '" data-act="askCycle" data-lead="' + esc(it.leadId) + '" data-key="' + esc(it.key) + '" data-which="' + which + '">' + (which === 'review' ? 'Review: ' : 'Referral: ') + esc(it[which]) + '</button>';
+    let h = '<h2>Completed</h2><section class="tiles two"><div class="tile"><div class="k">Paid, all time</div><div class="tv" id="doneTotal">' + C.money(c.total) + '</div><div class="muted sm">' + c.count + ' job' + (c.count === 1 ? '' : 's') + '</div></div><div class="tile"><div class="k">Paid this month</div><div class="tv" id="doneMonth">' + C.money(c.month) + '</div><div class="muted sm">' + c.monthCount + ' job' + (c.monthCount === 1 ? '' : 's') + '</div></div></section>';
+    h += '<div class="muted sm">Tap Review or Referral to mark it asked, then done. This only keeps track. Nothing is sent.</div>';
+    h += c.items.length ? c.items.map(it => '<div class="card done" data-key="' + esc(it.key) + '"><div class="row"><div class="grow" data-act="go" data-v="lead" data-id="' + esc(it.leadId) + '"><b>' + esc(it.name) + '</b><div class="muted">' + esc(it.what) + ' · ' + esc(C.niceDay(it.date)) + (it.method ? ' · ' + esc(it.method) : '') + (it.no ? ' · ' + esc(it.no) : '') + '</div></div><div class="amt">' + C.money(it.amt) + '</div></div><div class="chips">' + chip(it, 'review') + chip(it, 'referral') + '</div></div>').join('') : '<div class="empty">No paid jobs yet.</div>';
+    return h;
+  };
+  APP.acts.askCycle = function (d) {
+    const l = APP.lead(d.lead); if (!l) return; l.asks = l.asks || {}; const a = l.asks[d.key] = l.asks[d.key] || {};
+    const it = C.completed(APP.S, APP.now()).items.find(x => x.key === d.key && x.leadId === d.lead); const cur = (it && it[d.which]) || 'not asked';
+    a[d.which] = C.ASKS[(C.ASKS.indexOf(cur) + 1) % C.ASKS.length]; APP.touch(l); APP.save(); APP.render();
+  };
+  // ---------- Blocked time (personal days stay off Today but still block booking) + standing limits ----------
+  APP.views.blocks = function () {
+    const S = APP.S, L = C.limits(S), bl = C.blocks(S).slice().sort((a, b) => a.date < b.date ? -1 : 1);
+    return '<button class="back" data-act="back" data-v="more">‹ More</button><h2>Blocked time</h2><div class="muted sm">Personal days and appointments. They never show on Today. Booking a job on top of one warns you.</div>' +
+      (bl.length ? bl.map((n, i) => '<div class="card row"><div class="grow"><b>' + esc(C.niceDay(n.date)) + '</b><div class="muted">' + esc(n.text || 'Blocked') + ' · ' + (n.all_day || !n.start ? 'all day' : esc(C.clock(n.start) + ' to ' + C.clock(n.end || ''))) + '</div></div><button class="x" data-act="blockDel" data-i="' + C.blocks(S).indexOf(n) + '" aria-label="Remove">×</button></div>').join('') : '<div class="empty">Nothing blocked.</div>') +
+      '<div class="card"><div class="k">Block time off</div><label>Day<input id="blD" type="date" value="' + C.addDays(C.today(APP.now()), 1) + '"></label><label>From <span class="muted sm">(blank = all day)</span><input id="blS" type="time"></label><label>To<input id="blE" type="time"></label><label>What <span class="muted sm">(only you see this)</span><input id="blT" placeholder="Personal"></label><button class="btn pri wide mt" data-act="blockAdd">Block it</button></div>' +
+      '<div class="card"><div class="k">Standing limits</div><div class="muted">No work before ' + esc(C.clock(L.noBefore)) + ' (school run).</div><div class="muted">' + (L.oneCar ? 'One truck: no two jobs at once, and ' + L.gapMins + ' minutes to drive between them.' : 'Two jobs may overlap.') + '</div></div>';
+  };
+  APP.acts.blockAdd = function () {
+    const date = $('#blD').value; if (!date) return APP.toast('Pick a day.');
+    const s = $('#blS').value, e = $('#blE').value, n = { date, kind: 'busy', text: $('#blT').value.trim() || 'Personal' };
+    if (s) { n.start = s; if (e) n.end = e; } else n.all_day = true;
+    APP.S.settings.scheduleNotes = C.blocks(APP.S).concat([n]); APP.save(); APP.render(); APP.toast('Blocked.');
+  };
+  APP.acts.blockDel = function (d) { const a = C.blocks(APP.S).slice(); a.splice(+d.i, 1); APP.S.settings.scheduleNotes = a; APP.save(); APP.render(); };
 
   // ---------- business + me ----------
   APP.views.settings = function () {
     const s = APP.S;
-    return '<button class="back" data-act="go" data-v="more">‹ More</button><h2>Business and me</h2><div class="card"><div class="k">You</div><label>Your name<input data-me="name" value="' + esc(s.me.name) + '"></label><label>Your own cell <span class="muted sm">(sends to this number are logged as TEST)</span><input data-me="phone" type="tel" value="' + esc(s.me.phone) + '"></label><label>Your email<input data-me="email" value="' + esc(s.me.email) + '"></label></div>' +
+    return '<button class="back" data-act="back" data-v="more">‹ More</button><h2>Business and me</h2><div class="card"><div class="k">You</div><label>Your name<input data-me="name" value="' + esc(s.me.name) + '"></label><label>Your own cell <span class="muted sm">(sends to this number are logged as TEST)</span><input data-me="phone" type="tel" value="' + esc(s.me.phone) + '"></label><label>Your email<input data-me="email" value="' + esc(s.me.email) + '"></label></div>' +
       s.brands.map((b, i) => '<div class="card"><div class="k">Brand ' + (i + 1) + ' · ' + esc(b.trade) + '</div>' + [['name', 'Name'], ['area', 'Area'], ['phone', 'Phone'], ['email', 'Email'], ['pay', 'How to pay'], ['prefix', 'Number prefix']].map(([k, t]) => '<label>' + t + '<input data-br="' + i + '" data-k="' + k + '" value="' + esc(b[k] || '') + '"></label>').join('') +
         (/knockout/i.test(b.name) ? '<div class="muted sm">No partner line on Knockout.</div>' : '<label class="row gap"><input type="checkbox" data-br="' + i + '" data-k="partner"' + (b.partner ? ' checked' : '') + '> Show the New Era partner line on options of $1,000 or more</label>') + '</div>').join('') +
       '<button class="btn" data-act="addBrand">+ Brand / trade</button>' +
@@ -40,7 +70,7 @@
   APP.views.pricebook = function () {
     const tr = APP.pbTrade || 'all', items = APP.S.pricebook.filter(p => tr === 'all' || p.trade === tr);
     const trades = Array.from(new Set(APP.S.pricebook.map(p => p.trade).concat(APP.S.brands.map(b => b.trade))));
-    return '<button class="back" data-act="go" data-v="more">‹ More</button><div class="bar"><h2 class="grow">Price book</h2><button class="btn pri" data-act="pbEdit">+ Item</button></div><div class="chips">' + ['all'].concat(trades).map(t => '<button class="chip' + (tr === t ? ' on' : '') + '" data-act="pbTrade" data-x="' + esc(t) + '">' + esc(t) + '</button>').join('') + '</div>' +
+    return '<button class="back" data-act="back" data-v="more">‹ More</button><div class="bar"><h2 class="grow">Price book</h2><button class="btn pri" data-act="pbEdit">+ Item</button></div><div class="chips">' + ['all'].concat(trades).map(t => '<button class="chip' + (tr === t ? ' on' : '') + '" data-act="pbTrade" data-x="' + esc(t) + '">' + esc(t) + '</button>').join('') + '</div>' +
       '<div class="muted sm">Tap ★ to star a favorite. Put [brackets] in a name to fill in the blank. Give items the same set and a Good, Better or Best tier for a 3-option quote in one tap.</div>' +
       items.map(p => '<div class="card row"><button class="star' + (p.star ? ' on' : '') + '" data-act="pbStar" data-id="' + esc(p.id) + '">★</button><div class="grow" data-act="pbEdit" data-id="' + esc(p.id) + '"><b>' + esc(p.name) + '</b><div class="muted sm">' + esc([p.trade, p.set ? p.set + ' · ' + (p.tier || '') : '', p.desc].filter(Boolean).join(' · ')) + '</div></div><div class="amt">' + C.money(p.amt) + '</div></div>').join('');
   };
@@ -66,7 +96,7 @@
     return location.origin + location.pathname.replace(/[^/]*$/, '') + 'request.html#r=' + b64(JSON.stringify(info));
   };
   APP.views.capture = function () {
-    let h = '<button class="back" data-act="go" data-v="more">‹ More</button><h2>Get leads</h2><div class="muted sm">Share a request link or QR on your truck, flyers, Google profile or Facebook. Requests come to your phone as a text' + (STORE.Hosted.on() ? ' and land here as new leads' : '') + '. The new-lead timer starts when they land.</div>';
+    let h = '<button class="back" data-act="back" data-v="more">‹ More</button><h2>Get leads</h2><div class="muted sm">Share a request link or QR on your truck, flyers, Google profile or Facebook. Requests come to your phone as a text' + (STORE.Hosted.on() ? ' and land here as new leads' : '') + '. The new-lead timer starts when they land.</div>';
     APP.S.brands.forEach((b, i) => {
       const link = APP.requestLink(b);
       h += '<div class="card"><div class="k">' + esc(b.name) + ' · ' + esc(b.trade) + '</div><div class="qr" id="qr' + i + '"></div><input readonly value="' + esc(link) + '" class="mono"><div class="row gap"><button class="btn grow" data-act="copyLink" data-x="' + esc(link) + '">Copy link</button><a class="btn grow" href="' + esc(link) + '" target="_blank" rel="noopener">Open form</a></div></div>';
@@ -89,7 +119,7 @@
 
   // ---------- forms: build one, or upload a PDF/photo and place fill-in fields on it ----------
   APP.views.forms = function () {
-    return '<button class="back" data-act="go" data-v="more">‹ More</button><div class="bar"><h2 class="grow">Forms</h2></div><div class="row gap"><button class="btn pri grow" data-act="formNew">+ Build a form</button><label class="btn grow">Upload PDF or photo<input type="file" id="formUp" accept="application/pdf,image/*" class="hide"></label></div>' +
+    return '<button class="back" data-act="back" data-v="more">‹ More</button><div class="bar"><h2 class="grow">Forms</h2></div><div class="row gap"><button class="btn pri grow" data-act="formNew">+ Build a form</button><label class="btn grow">Upload PDF or photo<input type="file" id="formUp" accept="application/pdf,image/*" class="hide"></label></div>' +
       '<div class="muted sm mt">Uploaded forms: tap the page to drop a field where the customer or you fill in. Fill it on the job and share it as a PDF.</div>' +
       ((APP.S.forms || []).map(f => '<div class="card row"><div class="grow" data-act="go" data-v="formfill" data-id="' + esc(f.id) + '"><b>' + esc(f.name) + '</b><div class="muted sm">' + (f.pages ? f.pages.length + ' page' + (f.pages.length > 1 ? 's' : '') + ' · ' : '') + f.fields.length + ' fields</div></div><button class="btn sm" data-act="formEdit" data-id="' + esc(f.id) + '">Edit</button></div>').join('') || '<div class="empty">No forms yet.</div>');
   };
@@ -120,7 +150,7 @@
   APP.acts.formEdit = d => APP.go('formedit', d.id);
   APP.views.formedit = function (id) {
     const f = (APP.S.forms || []).find(x => x.id === id); if (!f) return '<div class="empty">Not found.</div>';
-    let h = '<button class="back" data-act="go" data-v="forms">‹ Forms</button><input id="fmName" class="h2in" value="' + esc(f.name) + '">';
+    let h = '<button class="back" data-act="back" data-v="forms">‹ Forms</button><input id="fmName" class="h2in" value="' + esc(f.name) + '">';
     if (f.pages) {
       const pi = APP.formPage || 0;
       h += '<div class="muted sm">Tap the page where a field goes.</div>' + (f.pages.length > 1 ? '<div class="chips">' + f.pages.map((p, i) => '<button class="chip' + (i === pi ? ' on' : '') + '" data-act="fmPage" data-x="' + i + '">Page ' + (i + 1) + '</button>').join('') + '</div>' : '') +
@@ -152,7 +182,7 @@
   APP.views.formfill = function (id) {
     const f = (APP.S.forms || []).find(x => x.id === id); if (!f) return '<div class="empty">Not found.</div>';
     const inp = x => x.type === 'check' ? '<input type="checkbox" data-ff="' + esc(x.id) + '">' : x.type === 'long' ? '<textarea rows="3" data-ff="' + esc(x.id) + '"></textarea>' : '<input data-ff="' + esc(x.id) + '"' + (x.type === 'date' ? ' type="date"' : x.type === 'money' ? ' inputmode="numeric"' : '') + (x.type === 'sign' ? ' placeholder="Type full name to sign" class="sig"' : '') + '>';
-    let h = '<button class="back" data-act="go" data-v="forms">‹ Forms</button><h2>' + esc(f.name) + '</h2><label>For lead<select id="ffLead"><option value="">(none)</option>' + APP.leadsList().sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 200).map(l => '<option value="' + esc(l.id) + '">' + esc(l.name) + '</option>').join('') + '</select></label>';
+    let h = '<button class="back" data-act="back" data-v="forms">‹ Forms</button><h2>' + esc(f.name) + '</h2><label>For lead<select id="ffLead"><option value="">(none)</option>' + APP.leadsList().sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 200).map(l => '<option value="' + esc(l.id) + '">' + esc(l.name) + '</option>').join('') + '</select></label>';
     h += f.fields.map(x => '<label>' + esc(x.label) + (f.pages ? ' <span class="muted sm">p' + ((x.page || 0) + 1) + '</span>' : '') + inp(x) + '</label>').join('');
     h += '<div class="row gap mt"><button class="btn grow" data-act="ffPdf" data-id="' + esc(f.id) + '" data-x="preview">Preview PDF</button><button class="btn pri grow" data-act="ffPdf" data-id="' + esc(f.id) + '">Share PDF</button></div>';
     return h;
@@ -189,7 +219,7 @@
   // ---------- data: export, import, old app, hosted sync ----------
   APP.views.data = function () {
     const s = APP.S, m = s.migration, sync = STORE.Hosted.cfg();
-    let h = '<button class="back" data-act="go" data-v="more">‹ More</button><h2>Your data</h2><div class="card"><div class="k">On this phone</div><div>' + Object.keys(s.leads).length + ' leads · ' + Object.keys(s.docs).length + ' quotes and invoices · ' + s.pricebook.length + ' price book items · ' + (s.forms || []).length + ' forms</div><div class="muted sm">Your data stays on this phone. Only you see it.</div>' +
+    let h = '<button class="back" data-act="back" data-v="more">‹ More</button><h2>Your data</h2><div class="card"><div class="k">On this phone</div><div>' + Object.keys(s.leads).length + ' leads · ' + Object.keys(s.docs).length + ' quotes and invoices · ' + s.pricebook.length + ' price book items · ' + (s.forms || []).length + ' forms</div><div class="muted sm">Your data stays on this phone. Only you see it.</div>' +
       '<div class="row gap mt"><button class="btn grow" data-act="exportData">Export backup (JSON)</button><button class="btn grow" data-act="exportCsv">Export CSV</button></div><div class="row gap mt"><label class="btn grow">Restore from backup<input type="file" id="impFile" accept=".json,application/json" class="hide"></label></div></div>';
     if (m) h += '<div class="card"><div class="k">Brought in from the old app</div><div class="muted sm">' + esc(C.stampOf(m.at)) + ' · ' + Object.entries(m.counts).map(([k, v]) => v + ' ' + k).join(', ') + '</div></div>';
     h += '<div class="card"><div class="k">Old app</div><div class="muted sm">' + (APP.oldConn() || APP.oldLocal() ? 'Found your old app on this phone. Pulling again only reads it; it never changes the old app.' : 'Old app not signed in on this phone.') + '</div>' + (APP.oldConn() || APP.oldLocal() ? '<button class="btn mt" data-act="reimport">Pull from old app again</button>' : '') + '</div>';
@@ -252,8 +282,12 @@
     if (APP.S && !opts.asNew && APP.S.tenant.id === tenant) { // re-pull: only adds leads and docs this phone does not have yet. Never overwrites v3 work.
       const keep = APP.S; let nl = 0, nd = 0;
       Object.values(s.leads).forEach(l => { if (!keep.leads[l.id]) { keep.leads[l.id] = l; nl++; } });
+      // the server may have ended a quote (replaced, closed, void) or removed a queued text since this phone last pulled. Only those safe, one-way changes are copied.
+      let ne = 0; const DEAD = ['superseded', 'closed', 'void'];
+      Object.values(s.docs).forEach(d => { const k = keep.docs[d.id]; if (k && DEAD.includes(d.status) && !DEAD.includes(k.status) && !(k.payments || []).length) { k.status = d.status; if (d.supersededBy) k.supersededBy = d.supersededBy; if (d.closedReason) k.closedReason = d.closedReason; ne++; } });
+      Object.values(s.leads).forEach(l => { const k = keep.leads[l.id]; if (!k) return; (l.touches || []).forEach(t => { const kt = (k.touches || []).find(x => x.id === t.id); if (kt && t.removed && !kt.removed) { kt.removed = t.removed; kt.status = t.status || kt.status; ne++; } }); });
       Object.values(s.docs).forEach(d => { if (!keep.docs[d.id]) { const nb = keep.brands.find(x => x.trade === d.trade) || keep.brands[0]; d.brandId = nb.id; keep.docs[d.id] = d; nd++; } });
-      keep.migration = Object.assign({}, s.migration, { added: { leads: nl, docs: nd } }); C.upgrade(keep); STORE.save(keep); APP.S = keep;
+      keep.migration = Object.assign({}, s.migration, { added: { leads: nl, docs: nd, ended: ne } }); C.upgrade(keep); STORE.save(keep); APP.S = keep;
       if (!silent) APP.toast('Pulled again: ' + nl + ' new leads, ' + nd + ' new quotes or invoices.');
       return keep;
     }
@@ -265,7 +299,7 @@
     if (c && c.api && c.key) { try { STORE.setMeta('owner:' + tenant, { api: c.api, key: c.key }); } catch (e) {} }
     STORE.save(s); STORE.open(s.tenant.id); APP.S = s; APP.ensure(); STORE.save(s);
     if (!silent) APP.toast('Brought in ' + r.counts.leads + ' leads and ' + r.counts.quotes + ' quotes.');
-    else setTimeout(() => APP.toast('Welcome back. Brought in ' + r.counts.leads + ' leads, ' + r.counts.quotes + ' quotes and ' + r.counts.invoices + ' invoices from the old app.'), 300);
+    else setTimeout(() => APP.toast('Welcome back. Your shop is loaded: ' + r.counts.leads + ' leads, ' + r.counts.quotes + ' quotes and ' + r.counts.invoices + ' invoices.'), 300);
     return s;
   };
   /* Open v3 from the old app's #owner= or #setup= link. Uses the existing key only (never newKey). Does not write the old app's mtf_cfg. */
@@ -316,7 +350,7 @@
   APP.tabOf.rules = 'more'; APP.tabOf.templates = 'more';
   APP.views.rules = function () {
     const R = C.rules(APP.S), f = (k, t, v, sub) => '<label>' + t + (sub ? ' <span class="muted sm">' + sub + '</span>' : '') + '<input data-rl="' + k + '" value="' + esc(v) + '" inputmode="' + (/zone2|partners/.test(k) ? 'text' : 'numeric') + '"></label>';
-    return '<button class="back" data-act="go" data-v="more">‹ More</button><h2>Pricing rules</h2><div class="card">' + f('labor', 'Labor $/hr', R.labor) + '<div class="row gap">' + f('heaterCheck.in', 'Heater check, in town', R.heaterCheck.in) + f('heaterCheck.out', 'Out of town', R.heaterCheck.out) + '</div><div class="row gap">' + f('noHeat.in', 'No-heat diagnostic, in town', R.noHeat.in) + f('noHeat.out', 'Out of town', R.noHeat.out) + '</div>' +
+    return '<button class="back" data-act="back" data-v="more">‹ More</button><h2>Pricing rules</h2><div class="card">' + f('labor', 'Labor $/hr', R.labor) + '<div class="row gap">' + f('heaterCheck.in', 'Heater check, in town', R.heaterCheck.in) + f('heaterCheck.out', 'Out of town', R.heaterCheck.out) + '</div><div class="row gap">' + f('noHeat.in', 'No-heat diagnostic, in town', R.noHeat.in) + f('noHeat.out', 'Out of town', R.noHeat.out) + '</div>' +
       f('cushionPct', 'Partner cushion %', R.cushionPct, 'added on top of the partner cost') + f('roundTo', 'Round prices up to the next $', R.roundTo, 'always lands on an even dollar') + f('zone2', 'Out-of-town cities (zone 2)', R.zone2.join(', ')) + f('partners', 'Partners', R.partners.join(', ')) + '</div>' +
       '<div class="card"><div class="k">Always on</div><div class="sm">Whole even dollars. Tips are kept apart and never credited to a quote or bill. New Era partner line only on options of $1,000 or more, never on Knockout.</div></div>' +
       '<div class="card"><div class="k">Try it</div><div class="row gap"><input id="rtCost" inputmode="numeric" placeholder="Partner cost $"><input id="rtHrs" inputmode="decimal" placeholder="Labor hours"></div><div id="rtOut" class="muted"></div></div>';
@@ -335,7 +369,7 @@
   APP.views.templates = function () {
     const S = APP.S, T = S.settings.templates || {}, ex = Object.values(S.leads).find(l => l.name && l.phone) || { name: 'Ann Lee', need: 'No heat' };
     const exd = Object.values(S.docs).find(d => C.hasQuote(d) && d.options.length > 1);
-    let h = '<button class="back" data-act="go" data-v="more">‹ More</button><h2>Message templates</h2><div class="muted sm">Fields: {first} {brand} {me_name} {options_short} {bal} {pay} {booking_day} {booking_time} {review_link} {need_part} {sig}. A sentence with a blank field is left out.</div>' +
+    let h = '<button class="back" data-act="back" data-v="more">‹ More</button><h2>Message templates</h2><div class="muted sm">Fields: {first} {brand} {me_name} {options_short} {bal} {pay} {booking_day} {booking_time} {review_link} {need_part} {sig}. A sentence with a blank field is left out.</div>' +
       '<label>Google review link<input data-rv value="' + esc(S.settings.reviewLink || '') + '" placeholder="https://g.page/r/..."></label>';
     Object.keys(C.TEMPLATES).forEach(k => { h += '<div class="card"><div class="k">' + esc(C.TEMPLATE_NAMES[k]) + '</div><textarea rows="3" data-tp="' + k + '">' + esc(T[k] || C.TEMPLATES[k]) + '</textarea><div class="muted sm" data-tpx="' + k + '">' + esc(C.message(S, k, ex, /Send$/.test(k) ? exd : null)) + '</div></div>'; });
     const TT = S.settings.touchTexts || {}, lbl = ['Day 2', 'Day 5', 'Day 10', 'Day 21', 'Monthly'];
