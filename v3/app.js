@@ -229,8 +229,20 @@
     const d = ag.docId ? APP.doc(ag.docId) : null, at = APP.now();
     const before = JSON.stringify({ l, d });
     if (d && ag.step >= 0) { d.touches = d.touches || []; d.touches.push({ step: ag.step, date: C.today(at), at, text: ag.text }); APP.touch(d); }
-    if (ag.customId) { const x = (l.touches || []).find(y => y.id === ag.customId); if (x) x.done = C.stampOf(at); }
-    APP.logOut(l, 'touch', ag.text, { doc: ag.docId || '', step: ag.step });
+    let asked = false;
+    if (ag.customId) {
+      const x = (l.touches || []).find(y => y.id === ag.customId);
+      if (x) x.done = C.stampOf(at);
+      if (x && (x.kind === 'review' || /review/i.test(x.text || ''))) {
+        const it = C.completed(APP.S, at).items.find(y => y.leadId === l.id && !y.asked);
+        if (it) {
+          C.markAsked(l, it.key, at, ag.text);
+          if (t.ch === 'email' && l.asks && l.asks[it.key]) l.asks[it.key].via = 'email';
+          asked = true;
+        }
+      }
+    }
+    if (!asked) APP.logOut(l, 'touch', ag.text, { doc: ag.docId || '', step: ag.step });
     APP.save(); APP.closeSheet(); APP.render();
     APP.toast('Logged the text to ' + C.first(l.name) + '.', () => { const o = JSON.parse(before); APP.S.leads[l.id] = o.l; if (d) APP.S.docs[d.id] = o.d; APP.save(); });
   };

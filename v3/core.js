@@ -360,7 +360,7 @@
     leadsIn.forEach(l => {
       const created = ptStampToMs(l.created) || ptStampToMs(l.updated) || st.importedAt;
       const n = {
-        id: l.id, name: l.name || '', phone: l.phone || '', email: l.email || '', address: [l.address, l.city].filter(Boolean).join(', '),
+        id: l.id, name: l.name || '', text_as: l.text_as || '', phone: l.phone || '', email: l.email || '', address: [l.address, l.city].filter(Boolean).join(', '),
         source: l.source || '', trade: l.pack || 'hvac', stage: l.stage || 'New', notes: l.notes || '', need: l.need || '',
         created, updated: l.updatedAt || ptStampToMs(l.updated) || created, nextStep: l.next_step || '', nextDate: l.next_date || '',
         dnc: !!l.do_not_contact, dncReason: l.dnc_reason || '', asks: (l.asks && typeof l.asks === 'object') ? JSON.parse(JSON.stringify(l.asks)) : undefined, touches: (l.touches || []).map(t => Object.assign({}, t)),
@@ -905,7 +905,8 @@
         : p.stage === 'contacted' ? (f.call ? 'calls' : f.textDue ? 'text' : f.draft ? 'drafts' : '')
         : p.stage === 'quoted' ? 'quoted'
         : p.stage === 'committed' ? 'won'
-        : p.stage === 'booked' ? ((f.booking && !f.collect) ? 'booked' : 'collect') : '';
+        : p.stage === 'booked' ? ((f.booking && !f.collect) ? 'booked' : 'collect')
+        : (f.textDue ? 'text' : ''); // v3.0.11: a staged review (or any due one-tap) on a just-paid job still belongs in Who to text today
       if (p.section === 'collect' && f.booking) p.section = 'booked';
     });
     return { pairs: Object.values(pairs), board: b, completed: done };
@@ -1096,7 +1097,7 @@
     hasQuote, hasInvoice, creditAmt, optionPrice, optionTotal, invoiceTotal, paidAmt, tipAmt, balance, brandOf, isKnockout, partnerOptions, partnerLine,
     optionRange, openAmount, isOpen, isSent, sentDay, ladderOrigin, stepDays, ladderDates, touchText, leadAgenda, nextTouchFor, lastOutTextDay, lastOutMsgDay, board, minsSince, waitLabel,
     lastIn, lastOut, RULES, rules, zoneOf, roundClean, laborPrice, partnerPrice, zonePrice, priceSuggest, sim, TEMPLATES, TEMPLATE_NAMES, tpl, fillDrop, msgCtx, message, clock, chaseList, cheatSheet, digits, prettyPhone, isMe, uid, migrate, blankState, nextNo, parseCSV, csvLeads, fill, first, realPayments,
-    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust, shortName, textWho, touchRecipient, whoLabel, defaultQuoteOptions, GBB_TIERS, queueReviewTouch, reviewAskText, reviewAsk, reviewLinkOf, markAsked, undoAsked, smsHref, effortCount, effortDay, addEffort, askMeta, shortDay, effortBucket, EFFORT_TARGET, scheduleNotes, scheduleWarn,
+    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust, shortName, textWho, touchRecipient, whoLabel, defaultQuoteOptions, GBB_TIERS, queueReviewTouch, reviewTouchOpen, reviewAskText, reviewAsk, reviewLinkOf, markAsked, undoAsked, smsHref, effortCount, effortDay, addEffort, askMeta, shortDay, effortBucket, EFFORT_TARGET, scheduleNotes, scheduleWarn,
     pipeline, STAGES, STAGE_NAME, tradeOf, leadTrade, leadQuotes, leadCommit, paidDiagnostic, statusLine, limits, blocks, scheduled, conflicts, weekStrip, callBrief, callInfo, sanitizeDisplay, cityOf, shortNeed, lastTouchText, callOutcome, OUTCOMES, leadKind, bizDaysAfter, completed, ASKS };
   API.TOUCH = TOUCH;
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else { root.C3 = API; root.C3_TOUCH = TOUCH; }

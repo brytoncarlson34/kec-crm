@@ -24,8 +24,10 @@
     h += c.items.length ? c.items.map(it => {
       const pending = !it.asked;   // v3.0.8: once an ask is marked asked (any channel) the send button is gone, so a second ask can't go out
       const asked = it.asked;
+      const staged = C.reviewTouchOpen(APP.lead(it.leadId));  // v3.0.11: staged one-tap lives on Today; don't offer a second, different text here
       return '<div class="card done" data-key="' + esc(it.key) + '"><div class="row"><div class="grow" data-act="go" data-v="lead" data-id="' + esc(it.leadId) + '"><b>' + esc(it.name) + '</b><div class="muted">' + esc(it.what) + ' · ' + esc(C.niceDay(it.date)) + (it.method ? ' · ' + esc(it.method) : '') + (it.no ? ' · ' + esc(it.no) : '') + '</div></div><div class="amt">' + C.money(it.amt) + '</div></div><div class="chips">' + chip(it, 'review') + chip(it, 'referral') + '</div>' +
-        (pending ? '<button class="btn sm pri wide mt" data-act="askSend" data-key="' + esc(it.key) + '" data-lead="' + esc(it.leadId) + '">Send review + referral ask</button>' : '') +
+        (pending && !staged ? '<button class="btn sm pri wide mt" data-act="askSend" data-key="' + esc(it.key) + '" data-lead="' + esc(it.leadId) + '">Send review + referral ask</button>' : '') +
+        (pending && staged ? '<div class="muted sm mt">The review ask is on Today. You tap Send there. Nothing is sent from the app.</div>' : '') +
         (asked ? '<div class="row gap mt"><span class="tag green asklock" data-asked="1">' + esc(it.askLabel) + '</span><button class="lnk grow" data-act="askUndo" data-key="' + esc(it.key) + '" data-lead="' + esc(it.leadId) + '">Undo (marked by mistake)</button></div>' : '') + '</div>';
     }).join('') : '<div class="empty">No paid jobs yet.</div>';
     return h;
@@ -321,7 +323,7 @@
         if (DEAD.includes(d.status) && !DEAD.includes(k.status)) { k.status = d.status; if (d.supersededBy) k.supersededBy = d.supersededBy; if (d.closedReason) k.closedReason = d.closedReason; ne++; }
         if (!DEAD.includes(d.status) && DEAD.includes(k.status)) { k.status = d.status || 'sent'; if (d.supersededBy) k.supersededBy = d.supersededBy; else delete k.supersededBy; if (d.closedReason) k.closedReason = d.closedReason; else delete k.closedReason; ng++; }   // v3.0.9: a record fix can reopen a quote this phone had marked superseded
       });
-      Object.values(s.leads).forEach(l => { const k = keep.leads[l.id]; if (!k) return; k.touches = k.touches || []; (l.touches || []).forEach(t => { const kt = k.touches.find(x => x.id === t.id); if (kt && t.removed && !kt.removed) { kt.removed = t.removed; kt.status = t.status || kt.status; ne++; } if (kt && !t.removed && !t.done && kt.removed && !kt.done) { delete kt.removed; if (kt.status === 'canceled-superseded') delete kt.status; if (t.date) kt.date = t.date; if (t.text) kt.text = t.text; ng++; } if (!kt && t.id && !t.removed && !t.done) { k.touches.push(Object.assign({}, t)); ng++; } }); });   // v3.0.9: new or restored queued one-tap texts land on this phone
+      Object.values(s.leads).forEach(l => { const k = keep.leads[l.id]; if (!k) return; k.touches = k.touches || []; (l.touches || []).forEach(t => { const kt = k.touches.find(x => x.id === t.id); if (kt && t.removed && !kt.removed) { kt.removed = t.removed; kt.status = t.status || kt.status; ne++; } if (kt && !t.removed && !t.done && kt.removed && !kt.done) { delete kt.removed; if (kt.status === 'canceled-superseded') delete kt.status; if (t.date) kt.date = t.date; if (t.text) kt.text = t.text; ng++; } if (!kt && t.id && !t.removed && !t.done) { k.touches.push(Object.assign({}, t)); ng++; } if (kt && t.done && !kt.done) { kt.done = t.done; ng++; } }); });   // v3.0.9: new or restored queued one-tap texts land on this phone. v3.0.11: a server-retired touch (e.g. a payment request after payment) is marked done too.
       // v3.0.8: Gmail-logged outreach and posts, review asks marked by email, and server-corrected bot lines come in one way. Nothing here overwrites v3 work.
       const have = {}; keep.effortLedger = keep.effortLedger || []; keep.effortLedger.forEach(e => { have[e.id] = 1; });
       (s.effortLedger || []).forEach(e => { if (!have[e.id]) { keep.effortLedger.push(e); ng++; } });
@@ -334,6 +336,35 @@
         });
         k.log.sort((a, b) => a.at - b.at);
         Object.keys(l.asks || {}).forEach(key => { const a = l.asks[key]; if (a && (a.review === 'asked' || a.review === 'done') && !(k.asks && k.asks[key] && (k.asks[key].undone || k.asks[key].review !== 'not asked'))) { k.asks = k.asks || {}; k.asks[key] = a; ng++; } });   // an ask this phone undid on purpose stays undone
+      });
+      // v3.0.11: a payment, retired one-tap, or name fix recorded on the server lands on this phone one way. Never overwrites payments this phone already took, a touch this phone already marked done, or a text_as this phone already set.
+      Object.values(s.docs).forEach(d => {
+        const k = keep.docs[d.id]; if (!k || (k.payments || []).length) return;
+        if (d.status === 'paid' && (d.payments || []).length) { k.payments = d.payments.map(p => Object.assign({}, p)); k.status = 'paid'; ng++; }
+      });
+      Object.values(s.leads).forEach(l => {
+        const k = keep.leads[l.id]; if (!k) return;
+        k.jobs = k.jobs || [];
+        (l.jobs || []).forEach(j => {
+          const kj = k.jobs.find(x => x.id === j.id);
+          if (!kj) { k.jobs.push(Object.assign({}, j)); ng++; return; }
+          const serverPaid = /paid/i.test(j.pay_status || '') || j.paid;
+          const phonePaid = /paid/i.test(kj.pay_status || '') || kj.paid;
+          if (serverPaid && !phonePaid) {
+            kj.pay_status = j.pay_status || 'Paid';
+            if (j.done != null) kj.done = j.done;
+            if (j.next_done != null) kj.next_done = j.next_done;
+            if (j.next_step) kj.next_step = j.next_step;
+            if (j.next_date) kj.next_date = j.next_date;
+            ng++;
+          }
+        });
+        if (!k.text_as && (l.text_as || (l.name && l.name !== k.name))) {
+          if (l.name) k.name = l.name;
+          if (l.text_as) k.text_as = l.text_as;
+          Object.values(keep.docs).forEach(d => { if (d.leadId === k.id && d.cust) d.cust.name = k.name; });
+          ng++;
+        }
       });
       Object.values(s.docs).forEach(d => { if (!keep.docs[d.id]) { const nb = keep.brands.find(x => x.trade === d.trade) || keep.brands[0]; d.brandId = nb.id; keep.docs[d.id] = d; nd++; } });
       keep.migration = Object.assign({}, s.migration, { added: { leads: nl, docs: nd, ended: ne, logged: ng } }); C.upgrade(keep); STORE.save(keep); APP.S = keep;
