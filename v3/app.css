@@ -45,3 +45,5 @@ html,body{overflow-x:hidden;max-width:100%}#main{overflow-wrap:anywhere}.li span
 .rank{width:26px;height:26px;border-radius:50%;background:#eef2f6;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;flex:0 0 26px}
 .cheat{background:#fffaf0;border-color:#f5d48a}.cheat li{margin:4px 0;font-size:17px;line-height:1.35}.cheat ul{margin:0;padding-left:18px}.cheat .ck{font-weight:800;color:#7a4b00}
 .big-cheat .cheat li{font-size:22px}.hint{font-size:12px;color:#1d4ed8;margin:-2px 0 4px;grid-column:1/4}
+
+.efforts{margin:10px 0}.ebar{height:8px;background:#e8edf3;border-radius:99px;overflow:hidden;margin-top:8px}.ebar i{display:block;height:100%;background:#1a7f4d;border-radius:99px}
