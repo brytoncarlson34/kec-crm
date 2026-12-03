@@ -204,18 +204,51 @@
   APP.acts.switchShop = d => { const s = STORE.open(d.x); if (s) { APP.S = s; APP.ensure(); APP.go('money'); } };
 
   // the old app lives at the same address, so its sign-in and data are readable here (read-only)
-  APP.oldConn = function () { try { const c = JSON.parse(localStorage.getItem('mtf_cfg') || 'null'); return c && c.api && c.key ? c : null; } catch (e) { return null; } };
-  APP.oldLocal = function () { try { return !!localStorage.getItem('mt_crm'); } catch (e) { return false; } };
-  APP.importOld = async function (silent) {
+  /* Same-origin old-app owner session (mtf_cfg). Read-only: never write mtf_cfg from v3, so a Knockout compare link cannot clobber Bee's sign-in. */
+  APP.oldConn = function () { try { const c = JSON.parse(localStorage.getItem('mtf_cfg') || 'null'); return c && c.api && c.key ? { api: c.api, key: c.key, rep: c.rep || '' } : null; } catch (e) { return null; } };
+  /* Local old-app data counts as a saved session only when it actually has leads. A new visitor who only peeked at the old app still gets fresh setup. */
+  APP.oldLocal = function () { try { const raw = localStorage.getItem('mt_crm'); if (!raw) return false; const crm = JSON.parse(raw); const leads = crm && crm.leads; const n = leads ? (Array.isArray(leads) ? leads.length : Object.keys(leads).length) : 0; return n > 0; } catch (e) { return false; } };
+  APP.unb64 = function (s) { return decodeURIComponent(escape(atob(String(s).replace(/-/g, '+').replace(/_/g, '/')))); };
+  /* The old app's owner restore (#owner={a,k}) and setup (#setup={api,key,rep}) links. Wipe the hash as soon as it is read. */
+  APP.parseOwnerHash = function (hash) {
+    const h = String(hash || '');
+    let m = /(?:#|&)owner=([A-Za-z0-9_\-]+)/.exec(h);
+    if (m) { try { const j = JSON.parse(APP.unb64(m[1])); const api = j.a || j.api, key = j.k || j.key; if (api && key) return { api: api, key: key, rep: j.rep || '', kind: 'owner' }; } catch (e) { return null; } }
+    m = /(?:#|&)setup=([A-Za-z0-9_\-]+)/.exec(h);
+    if (m) { try { const j = JSON.parse(APP.unb64(m[1])); const api = j.api || j.a, key = j.key || j.k; if (api && key) return { api: api, key: key, rep: j.rep || '', kind: 'setup' }; } catch (e) { return null; } }
+    return null;
+  };
+  APP.wipeHash = function () { try { history.replaceState(null, '', location.pathname + (location.search || '')); } catch (e) {} };
+  APP.shopIdentity = function (data, conn) {
+    const J = (x, d) => { try { return typeof x === 'string' ? (JSON.parse(x) || d) : (x || d); } catch (e) { return d; } };
+    const shop = J(data && data.mtf_shop, {});
+    const biz = J(data && data.mt_biz, {});
+    const meRaw = J(data && data.mt_me, null);
+    const packs = (biz && biz.packs) || {};
+    const ko = !!(packs.plumbing && packs.plumbing.on) && !(packs.hvac && packs.hvac.on) && /knockout/i.test(String((shop && shop.name) || (biz && (biz.profiles && biz.profiles.plumbing && biz.profiles.plumbing.name) || biz.name) || ''));
+    const name = (shop && shop.name) || (biz && biz.profiles && ((ko && biz.profiles.plumbing && biz.profiles.plumbing.name) || (biz.profiles.hvac && biz.profiles.hvac.name))) || (biz && biz.name) || '';
+    let meName = '', mePhone = '', meEmail = '';
+    if (meRaw && typeof meRaw === 'object' && !Array.isArray(meRaw)) { meName = meRaw.name || ''; mePhone = meRaw.phone || ''; meEmail = meRaw.email || ''; }
+    const reps = (biz && biz.reps) || [];
+    const rid = typeof meRaw === 'string' ? meRaw : (meRaw && meRaw.id) || '';
+    const rep = reps.find(x => x && (x.id === rid || (conn && conn.rep && x.name === conn.rep))) || reps[0] || null;
+    if (rep) { meName = meName || rep.name || ''; mePhone = mePhone || rep.phone || ''; meEmail = meEmail || rep.email || ''; }
+    if (conn && conn.rep && !meName) meName = conn.rep;
+    const tenant = ko || /knockout/i.test(name) ? 'knockout' : 'bees';
+    return { tenant: tenant, shop: name, me: { name: meName, phone: mePhone, email: meEmail } };
+  };
+  APP.importOld = async function (silent, conn, opts) {
+    opts = opts || {};
     let data = null, app = '';
-    const c = APP.oldConn();
+    const c = conn || APP.oldConn();
     if (c) { try { const r = await fetch(c.api, { method: 'POST', body: JSON.stringify({ action: 'getProfile', key: c.key }), headers: { 'Content-Type': 'text/plain;charset=utf-8' } }); const j = await r.json(); if (j && j.ok && j.profile && j.profile.data) { data = j.profile.data; app = j.profile.app || ''; } } catch (e) {} }
-    if (!data && APP.oldLocal()) { data = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (/^mtf?_/.test(k)) data[k] = localStorage.getItem(k); } app = 'local'; }
+    if (!data && !conn && APP.oldLocal()) { data = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (/^mtf?_/.test(k)) data[k] = localStorage.getItem(k); } app = 'local'; }
     if (!data) throw new Error('Old app not found');
-    const tenant = (APP.S && APP.S.tenant.id) || 'bees';
-    const r = C.migrate(data, { tenant, now: APP.now(), app });
+    const ident = APP.shopIdentity(data, c);
+    const tenant = opts.tenant || ident.tenant || (APP.S && !opts.asNew && APP.S.tenant.id) || 'bees';
+    const r = C.migrate(data, { tenant: tenant, now: APP.now(), app: app });
     const s = r.state;
-    if (APP.S) { // re-pull: only adds leads and docs this phone does not have yet. Never overwrites v3 work.
+    if (APP.S && !opts.asNew && APP.S.tenant.id === tenant) { // re-pull: only adds leads and docs this phone does not have yet. Never overwrites v3 work.
       const keep = APP.S; let nl = 0, nd = 0;
       Object.values(s.leads).forEach(l => { if (!keep.leads[l.id]) { keep.leads[l.id] = l; nl++; } });
       Object.values(s.docs).forEach(d => { if (!keep.docs[d.id]) { const nb = keep.brands.find(x => x.trade === d.trade) || keep.brands[0]; d.brandId = nb.id; keep.docs[d.id] = d; nd++; } });
@@ -224,13 +257,22 @@
       return keep;
     }
     s.brands = window.SEED.brands().map(b => { const ex = s.brands.find(x => x.name === b.name); return Object.assign(b, ex ? { phone: ex.phone || b.phone } : {}, { id: b.id }); });
-    // point migrated docs at the seeded brand ids
     Object.values(s.docs).forEach(d => { const nm = (r.state.brands.find(x => x.id === d.brandId) || {}).name; const nb = s.brands.find(x => x.name === nm) || s.brands.find(x => x.trade === d.trade) || s.brands[0]; d.brandId = nb.id; });
-    s.tenant.name = "Bee's Service and AC"; s.me.name = 'Bryton';
+    s.tenant.id = tenant;
+    s.tenant.name = ident.shop || (tenant === 'knockout' ? 'Knockout Plumbing' : "Bee's Service and AC");
+    s.me = Object.assign({ name: '', phone: '', email: '' }, ident.me);
+    if (c && c.api && c.key) { try { STORE.setMeta('owner:' + tenant, { api: c.api, key: c.key }); } catch (e) {} }
     STORE.save(s); STORE.open(s.tenant.id); APP.S = s; APP.ensure(); STORE.save(s);
     if (!silent) APP.toast('Brought in ' + r.counts.leads + ' leads and ' + r.counts.quotes + ' quotes.');
     else setTimeout(() => APP.toast('Welcome back. Brought in ' + r.counts.leads + ' leads, ' + r.counts.quotes + ' quotes and ' + r.counts.invoices + ' invoices from the old app.'), 300);
     return s;
+  };
+  /* Open v3 from the old app's #owner= or #setup= link. Uses the existing key only (never newKey). Does not write the old app's mtf_cfg. */
+  APP.restoreOwnerLink = async function (hash) {
+    const c = APP.parseOwnerHash(hash);
+    APP.wipeHash();
+    if (!c) throw new Error('That link is not a valid owner restore link');
+    return APP.importOld(true, c, { asNew: true });
   };
   function mergeLog(a, b) { const seen = new Set((a || []).map(e => e.at + e.dir + (e.text || '').slice(0, 20))); return (a || []).concat((b || []).filter(e => !seen.has(e.at + e.dir + (e.text || '').slice(0, 20)))).sort((x, y) => x.at - y.at); }
   APP.acts.reimport = async () => { try { await APP.importOld(false); APP.render(); } catch (e) { APP.toast(e.message); } };
@@ -342,8 +384,10 @@
   // ---------- first run (a new shop; returning owners skip this) ----------
   APP.firstRun = function () {
     $('#main').innerHTML = '<div class="welcome"><h2>Set up your shop</h2><div class="muted">Takes 20 seconds. Your data stays on this phone.</div><label>Business name<input id="frName" placeholder="Your business"></label><label>Trade<select id="frTrade">' + ['hvac', 'plumbing', 'electrical', 'roofing', 'solar', 'landscaping', 'cleaning', 'pest', 'pool', 'handyman', 'general'].map(t => '<option>' + t + '</option>').join('') + '</select></label><label>Business phone<input id="frPhone" type="tel"></label><label>Your name<input id="frMe"></label><label>Your own cell (for test sends)<input id="frCell" type="tel"></label><button class="btn pri wide mt" id="frGo">Start</button>' +
-      '<div class="muted sm mt">Coming back? Open your restore link, or <label class="lnk">restore from a backup file<input type="file" id="frFile" class="hide" accept=".json"></label>.</div></div>';
+      '<div class="muted sm mt">Coming back? Open your restore link, or <label class="lnk">restore from a backup file<input type="file" id="frFile" class="hide" accept=".json"></label>.</div>' +
+      ((APP.oldConn() || APP.oldLocal()) ? '<button class="btn wide mt" id="frOld" type="button">Open my existing shop</button>' : '') + '</div>';
     $('#tabs').classList.add('hide');
+    if ($('#frOld')) $('#frOld').onclick = async () => { try { await APP.importOld(true); $('#tabs').classList.remove('hide'); APP.go('money'); } catch (e) { alert(e.message); } };
     $('#frGo').onclick = () => {
       const name = $('#frName').value.trim() || 'My shop', tr = $('#frTrade').value, id = name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 16) || 'shop';
       const s = C.blankState(id); s.tenant.name = name; s.me = { name: $('#frMe').value.trim(), phone: $('#frCell').value.trim(), email: '' };

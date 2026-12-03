@@ -73,6 +73,13 @@
   function isOpen(d) { return openAmount(d) > 0; }
   function isSent(d) { return !!d.sentAt; }
   function sentDay(d) { return d.sentAt ? dayOf(d.sentAt) : ''; }
+  /* v3.0.4: a later lead.ladder.start (copied from the old app's ladder_start) moves the auto ladder so monthly steps stay on that cadence after custom one-tap touches are done. Never earlier than the doc's own send day. */
+  function ladderOrigin(lead, d) {
+    const sd = sentDay(d);
+    const ls = String((lead && lead.ladder && lead.ladder.start) || (lead && lead.ladder_start) || '').slice(0, 10);
+    if (sd && ls) return ls > sd ? ls : sd;
+    return ls || sd || '';
+  }
 
   // ---------- ladder ----------
   function stepDays(i) { return i < LADDER.length ? LADDER[i] : LADDER[LADDER.length - 1] + MONTHLY * (i - LADDER.length + 1); }
@@ -204,7 +211,7 @@
     docs.sort((a, b) => openAmount(b) - openAmount(a));
     docs.forEach(d => {
       const done = (d.touches || []).filter(t => !t.test), maxDone = done.reduce((m, t) => Math.max(m, t.step), -1);
-      const steps = ladderDates(sentDay(d)).filter(s => s.step > maxDone);
+      const steps = ladderDates(ladderOrigin(lead, d)).filter(s => s.step > maxDone);
       // missed steps collapse into the latest one that is due (no backlog of texts)
       const past = steps.filter(s => s.date <= td), fut = steps.filter(s => s.date > td);
       // queued custom one-tap touches are the plan: do not also invent a due-today auto text, and skip auto days on or before the last custom date unless a custom lands that day.
@@ -297,6 +304,8 @@
     const crm = J(d.mt_crm, {}) || {}, quotes = J(d.mt_quotes, []) || [], biz = J(d.mt_biz, {}) || {};
     const leadsIn = Array.isArray(crm.leads) ? crm.leads : Object.values(crm.leads || {});
     const st = blankState(opts.tenant || 'bees');
+    st.settings = st.settings || {};
+    if (crm.schedule_notes) st.settings.scheduleNotes = crm.schedule_notes;
     st.importedAt = opts.now || Date.now(); st.importedFrom = 'v2 ' + (opts.app || '');
     const counts = { leads: 0, quotes: 0, invoices: 0, outreach: 0, touches: 0, ladders: 0, dnc: 0, jobs: 0, payouts: 0 };
     leadsIn.forEach(l => {
@@ -311,7 +320,7 @@
         firstContactAt: 1, isNew: false,
         hold: isOldHeld(l), holdReason: isOldHeld(l) ? 'Brought over from the old app.' : '',
         holdOffers: Array.isArray(l.hold_offers) ? l.hold_offers.slice() : [],
-        channel: ''
+        channel: l.channel || l.prefer || ''
       };
       if (n.dnc) counts.dnc++; if (n.ladder) counts.ladders++; counts.touches += n.touches.length; counts.jobs += n.jobs.length;
       st.leads[n.id] = n; counts.leads++;
@@ -351,7 +360,7 @@
         addons: (q.addons || []).map(a => ({ name: a.name, desc: a.desc || '', amt: whole(a.price) })),
         notes: (q.notes || []).slice(), pay: q.pay || '', warranty: q.warranty || '', depositNote: q.depositNote || '',
         status: q.superseded || q.closed ? (q.superseded ? 'superseded' : 'closed') : q.won ? 'won' : q.sent ? 'sent' : 'draft',
-        won: !!q.won, chosen: q.chosen || '', sentAt: q.sent ? (q.sentAt || ptStampToMs(q.date)) : 0,
+        won: !!q.won, outcome: q.outcome || '', chosen: q.chosen || '', sentAt: q.sent ? (q.sentAt || ptStampToMs(q.date)) : 0,
         ladderHold: q.ladder_hold || '', supersededBy: q.superseded_by || '', created: q.created || 0, updated: q.updated || 0,
         sends: q.sent ? [{ at: q.sentAt || ptStampToMs(q.date), to: (q.cust && q.cust.phone) || '', via: 'text', test: false, note: 'from old app' + (q.sent_note ? ': ' + q.sent_note : '') }] : [],
         touches: [], payments: [], legacy: q
@@ -457,7 +466,7 @@
         d.supersededBy = d.supersededBy || cur.no;
       });
     });
-    state.appVer = '3.0.3';
+    state.appVer = '3.0.4';
     return state;
   }
 
@@ -609,11 +618,102 @@
     return out.slice(0, 5);
   }
 
+
+  // Default quote starts with 3 tiers including a premium top option. Users can still delete a tier.
+  // Problem this solves: higher average ticket.
+  const GBB_TIERS = [{ key: 'A', name: 'Good', rec: false }, { key: 'B', name: 'Better', rec: true }, { key: 'C', name: 'Premium', rec: false }];
+  function defaultQuoteOptions() {
+    return GBB_TIERS.map(t => ({ key: t.key, name: t.name, desc: '', lines: [], deposit: 0, rec: t.rec }));
+  }
+
+  // When a job is marked paid, queue a one-tap review and referral ask (Bryton taps Send; nothing auto-sends).
+  // Problem this solves: paid customers turn into reviews and referrals, which are new booked jobs.
+  function reviewTouchOpen(lead) {
+    return (lead && lead.touches || []).some(t => t && !t.done && !t.removed && (t.kind === 'review' || /review/i.test(t.text || '')));
+  }
+  function textBusyOn(lead, day) {
+    if (lastOutTextDay(lead) === day) return true;
+    return (lead.touches || []).some(t => t && !t.done && !t.removed && t.date === day && !/^(email|mail)$/i.test(t.channel || t.ch || 'text'));
+  }
+  function reviewAskText(state, lead) {
+    const firstName = first(lead && lead.name) || 'there';
+    const body = message(state, 'thankYou', lead) || ('Thanks again ' + firstName + ', I appreciate you!');
+    const extra = ' If you know someone who needs a heater or AC, send them my way.';
+    return (body.replace(/\s+$/, '') + extra).replace(/\s+/g, ' ').trim();
+  }
+  function queueReviewTouch(state, lead, now) {
+    if (!lead || lead.dnc || lead.do_not_contact) return null;
+    if (reviewTouchOpen(lead)) return null;
+    let ch = preferChannel(lead);
+    if (ch !== 'email') ch = 'text';
+    if (ch === 'email' && !(lead.email || '').trim()) ch = (lead.phone ? 'text' : '');
+    if (ch === 'text' && !(lead.phone || '').trim()) ch = (lead.email ? 'email' : '');
+    if (!ch) return null;
+    const td = today(now);
+    let date = td;
+    if (ch === 'text' && textBusyOn(lead, date)) date = addDays(date, 1);
+    if (ch === 'text' && textBusyOn(lead, date)) return null;
+    const t = { id: uid('FT'), date, channel: ch, text: reviewAskText(state, lead), kind: 'review', by: 'auto: after paid', created: stampOf(now || Date.now()) };
+    lead.touches = (lead.touches || []).concat([t]);
+    const step = (ch === 'email' ? 'Email' : 'Text') + ' a review and referral ask';
+    if (!lead.nextDate || lead.nextDate > date) { lead.nextDate = date; lead.nextStep = step; }
+    if (!lead.next_date || lead.next_date > date) { lead.next_date = date; lead.next_step = step; }
+    return t;
+  }
+
+  // Efforts today: texts, emails and calls logged or sent that day, plus posts. Target 100.
+  // Problem this solves: keeps daily outreach volume up, which drives booked jobs.
+  const EFFORT_TARGET = 100;
+  function effortBucket(state, now) {
+    state.settings = state.settings || {};
+    const td = today(now);
+    let e = state.settings.efforts;
+    if (!e || e.date !== td) e = state.settings.efforts = { date: td, calls: 0, posts: 0 };
+    return e;
+  }
+  function logIsEffort(x, td) {
+    if (!x || x.test) return false;
+    const day = dayOf(x.at || x.ts || x.when || 0);
+    if (day !== td) return false;
+    if (/^(in|inbound)$/i.test(x.dir || '')) return false;
+    const ch = String(x.ch || x.channel || x.kind || '').toLowerCase();
+    return /^(text|sms|email|mail|call|phone|post)$/.test(ch);
+  }
+  function effortCount(state, now) {
+    const td = today(now), e = effortBucket(state, now);
+    let n = 0;
+    Object.values(state.leads || {}).forEach(l => {
+      (l.log || []).forEach(x => { if (logIsEffort(x, td)) n++; });
+    });
+    Object.values(state.docs || {}).forEach(d => {
+      (d.sends || []).forEach(x => { if (logIsEffort(x, td)) n++; });
+    });
+    n += (e.calls || 0) + (e.posts || 0);
+    return { n, target: EFFORT_TARGET, date: td, calls: e.calls || 0, posts: e.posts || 0 };
+  }
+  function addEffort(state, kind, now) {
+    const e = effortBucket(state, now);
+    const k = String(kind || '').toLowerCase() === 'post' ? 'posts' : 'calls';
+    e[k] = (e[k] || 0) + 1;
+    return effortCount(state, now);
+  }
+
+  // Shop day notes (no native time-off feature). Shown on Today and used as a booking warning.
+  function scheduleNotes(state) {
+    const s = state || {};
+    return (s.settings && s.settings.scheduleNotes) || s.schedule_notes || [];
+  }
+  function scheduleWarn(state, date, time) {
+    return scheduleNotes(state).filter(n => n && n.date === date).map(n => {
+      const win = n.all_day ? 'all day' : ((n.start || '') + (n.end ? ' to ' + n.end : ''));
+      return (n.text || 'Busy') + (win ? ' (' + win + ')' : '');
+    }).join(' ');
+  }
   const API = { TZ, LADDER, NEW_ERA, dayOf, stampOf, today, addDays, diffDays, niceDay, longDay, ptStampToMs, whole, money, sum,
     hasQuote, hasInvoice, creditAmt, optionPrice, optionTotal, invoiceTotal, paidAmt, tipAmt, balance, brandOf, isKnockout, partnerOptions, partnerLine,
-    optionRange, openAmount, isOpen, isSent, sentDay, stepDays, ladderDates, touchText, leadAgenda, nextTouchFor, lastOutTextDay, lastOutMsgDay, board, minsSince, waitLabel,
+    optionRange, openAmount, isOpen, isSent, sentDay, ladderOrigin, stepDays, ladderDates, touchText, leadAgenda, nextTouchFor, lastOutTextDay, lastOutMsgDay, board, minsSince, waitLabel,
     lastIn, lastOut, RULES, rules, zoneOf, roundClean, laborPrice, partnerPrice, zonePrice, priceSuggest, sim, TEMPLATES, TEMPLATE_NAMES, tpl, fillDrop, msgCtx, message, clock, chaseList, cheatSheet, digits, prettyPhone, isMe, uid, migrate, blankState, nextNo, parseCSV, csvLeads, fill, first, realPayments,
-    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust, shortName, textWho };
+    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust, shortName, textWho, defaultQuoteOptions, GBB_TIERS, queueReviewTouch, reviewAskText, effortCount, addEffort, effortBucket, EFFORT_TARGET, scheduleNotes, scheduleWarn };
   API.TOUCH = TOUCH;
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else { root.C3 = API; root.C3_TOUCH = TOUCH; }
 })(typeof self !== 'undefined' ? self : this);

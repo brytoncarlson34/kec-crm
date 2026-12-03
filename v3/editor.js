@@ -14,7 +14,7 @@
       found: '', charges: [], options: [], addons: [], credit: null, notes: (brand.notes || []).slice(), pay: brand.pay || 'Cash, card, Zelle or Venmo.', warranty: brand.warranty || '',
       status: 'draft', sentAt: 0, sends: [], touches: [], payments: [], created: now, updated: now, zone: l ? C.zoneOf(APP.S, l) : 1
     };
-    if (C.hasQuote(d)) d.options.push({ key: 'A', name: '', desc: '', lines: [], deposit: 0, rec: false });
+    if (C.hasQuote(d)) d.options = C.defaultQuoteOptions();   /* 3 tiers by default (Good, Better, Premium). Problem this solves: higher average ticket. */
     d.no = C.nextNo(APP.S, type === 'invoice' ? 'invoice' : 'quote', brand);
     APP.S.docs[d.id] = d; APP.save(); APP.go('edit', d.id);
   };
@@ -38,7 +38,7 @@
       h += '<div class="tot"><span>Total</span><b id="invTot">' + C.money(C.invoiceTotal(d)) + '</b></div></div>';
     }
     if (C.hasQuote(d)) {
-      h += '<div class="k">Options <span class="muted sm">(good, better, best)</span></div>';
+      h += '<div class="k">Options <span class="muted sm">(Good, Better, Premium)</span></div>';
       d.options.forEach((o, oi) => {
         h += '<div class="card opt' + (o.rec ? ' rec' : '') + '"><div class="row"><b class="ok">' + o.key + '.</b><input class="grow" data-o="' + oi + '" data-k="name" value="' + esc(o.name) + '" placeholder="Option name, like Repair only"><button class="star' + (o.rec ? ' on' : '') + '" data-act="recOpt" data-i="' + oi + '" title="Recommended">★</button><button class="x" data-act="delOpt" data-i="' + oi + '">×</button></div>' +
           o.lines.map((l, i) => lineRow('o' + oi, l, i)).join('') + '<div class="row gap"><button class="lnk" data-act="addLine" data-path="o' + oi + '">+ Line</button><button class="lnk" data-act="pbPick" data-o="' + oi + '">+ From price book</button></div>' +
@@ -104,7 +104,7 @@
       const upd = () => { const cost = C.whole($('#ptC').value), pr = C.partnerPrice(APP.S, cost, $('#ptM').value); $('#ptOut').innerHTML = 'Customer price <b>' + C.money(pr) + '</b><div class="muted sm">Cost ' + C.money(cost) + ' · your margin ' + C.money(pr - cost) + '</div>'; };
       ['#ptC', '#ptM'].forEach(x => { $(x).oninput = upd; }); upd(); $('#ptW').focus();
       $('#ptOk').onclick = () => { const d = cur(), cost = C.whole($('#ptC').value); if (!cost) return APP.toast('Enter the partner cost.'); const name = $('#ptW').value.trim() || 'Partner job';
-        if (C.hasQuote(d)) { let o = d.options.find(x => !x.lines.length); if (!o) { o = { key: LETTERS[d.options.length], name: '', desc: '', lines: [], deposit: 0 }; d.options.push(o); } o.lines.push({ name, desc: '', amt: C.partnerPrice(APP.S, cost, $('#ptM').value), cost, partner: $('#ptP').value, cushion: Number($('#ptM').value) }); if (!o.name) o.name = name; }
+        if (C.hasQuote(d)) { let o = d.options.find(x => !x.lines.length); if (!o) { o = { key: LETTERS[d.options.length], name: '', desc: '', lines: [], deposit: 0 }; d.options.push(o); } o.lines.push({ name, desc: '', amt: C.partnerPrice(APP.S, cost, $('#ptM').value), cost, partner: $('#ptP').value, cushion: Number($('#ptM').value) }); if (!o.name || /^(Good|Better|Best|Premium)$/i.test(o.name)) o.name = name; }
         else d.charges.push({ name, desc: '', amt: C.partnerPrice(APP.S, cost, $('#ptM').value), cost, partner: $('#ptP').value });
         APP.closeSheet(); rer(d); };
     });
@@ -116,7 +116,7 @@
   }
   function pathArr(d, p) { return p === 'charges' ? d.charges : p === 'addons' ? d.addons : d.options[+p.slice(1)].lines; }
   function rer(d) { APP.touch(d); APP.save(); const y = window.scrollY; APP.render(); window.scrollTo(0, y); }
-  APP.acts.setType = ds => { const d = cur(); d.type = ds.x; if (C.hasQuote(d) && !d.options.length) d.options.push({ key: 'A', name: '', desc: '', lines: [], deposit: 0 }); rer(d); };
+  APP.acts.setType = ds => { const d = cur(); d.type = ds.x; if (C.hasQuote(d) && !d.options.length) d.options = C.defaultQuoteOptions(); rer(d); };
   APP.acts.setBrand = ds => { const d = cur(); d.brandId = ds.x; d.trade = APP.brand(d).trade || d.trade; rer(d); };
   APP.acts.addLine = ds => { const d = cur(); pathArr(d, ds.path).push({ name: '', desc: '', amt: '' }); rer(d); const rows = $$('.ln[data-path="' + ds.path + '"] .ln-n'); if (rows.length) rows[rows.length - 1].focus(); };
   APP.acts.delLine = ds => { const d = cur(); pathArr(d, ds.path).splice(+ds.i, 1); rer(d); };
@@ -153,7 +153,7 @@
         else { let oi = d.options.findIndex(o => !o.lines.length); if (oi < 0) { d.options.push({ key: LETTERS[d.options.length], name: '', desc: '', lines: [], deposit: 0 }); oi = d.options.length - 1; } t = 'o' + oi; }
       }
       if (t === 'charges') d.charges.push(line);
-      else { const o = d.options[+t.slice(1)]; o.lines.push(line); if (!o.name) { o.name = name; o.desc = desc; } if (p.deposit && !o.deposit) o.deposit = C.whole(p.deposit); }
+      else { const o = d.options[+t.slice(1)]; o.lines.push(line); if (!o.name || /^(Good|Better|Best|Premium)$/i.test(o.name)) { o.name = name; o.desc = desc; } if (p.deposit && !o.deposit) o.deposit = C.whole(p.deposit); }
       p.used = (p.used || 0) + 1; APP.closeSheet(); rer(d);
     };
     if (!blanks.length) return place(p.name, p.desc || '');
@@ -264,6 +264,7 @@
     const l = APP.lead(d.leadId), nt = C.nextTouchFor(APP.S, d, APP.now());
     let h = '<button class="back" data-act="go" data-v="' + (l ? 'lead' : 'docs') + '" data-id="' + esc(l ? l.id : '') + '">‹ ' + esc(l ? l.name : 'Back') + '</button><h2>' + esc(APP.typeName(d)) + ' ' + esc(d.no) + '</h2>';
     h += '<div class="muted">' + esc(d.cust.name) + ' · ' + esc(C.niceDay(d.date)) + (d.validUntil && C.hasQuote(d) ? ' · good through ' + esc(C.niceDay(d.validUntil)) : '') + '</div>';
+    if (d.outcome && !d.won) h += '<div class="banner">' + esc(d.outcome) + '</div>';
     if (d.status === 'superseded') h += '<div class="banner">Replaced' + (d.supersededBy ? ': ' + esc(d.supersededBy) : '') + '. No follow-ups.</div>';
     if (d.ladderHold) h += '<div class="banner">Follow-up texts held: ' + esc(d.ladderHold) + '</div>';
     // summary, line by line
@@ -309,7 +310,7 @@
     if (amt > C.balance(d)) return APP.toast('That is more than the balance. Put the extra in Tip.');
     d.payments = d.payments || []; d.payments.push({ id: C.uid('P'), at: APP.now(), amt, tip, method: m, ref: $('#pyRef').value.trim() });
     if (C.balance(d) === 0) d.status = 'paid';
-    const l = APP.lead(d.leadId); if (l) { if (C.balance(d) === 0) l.stage = 'Paid'; l.log = l.log || []; l.log.push({ at: APP.now(), dir: 'note', ch: 'payment', text: 'Paid ' + C.money(amt) + ' by ' + m + (tip ? ' + ' + C.money(tip) + ' tip' : '') + ' on ' + d.no }); APP.touch(l); }
+    const l = APP.lead(d.leadId); if (l) { if (C.balance(d) === 0) l.stage = 'Paid'; l.log = l.log || []; l.log.push({ at: APP.now(), dir: 'note', ch: 'payment', text: 'Paid ' + C.money(amt) + ' by ' + m + (tip ? ' + ' + C.money(tip) + ' tip' : '') + ' on ' + d.no }); if (d.status === 'paid') C.queueReviewTouch(APP.S, l, APP.now()); APP.touch(l); }
     APP.touch(d); APP.save(); APP.closeSheet(); APP.go('doc', d.id);
     APP.acts.preview({ id: d.id, kind: 'receipt' });
   };
