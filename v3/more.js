@@ -243,6 +243,7 @@
     const c = conn || APP.oldConn();
     if (c) { try { const r = await fetch(c.api, { method: 'POST', body: JSON.stringify({ action: 'getProfile', key: c.key }), headers: { 'Content-Type': 'text/plain;charset=utf-8' } }); const j = await r.json(); if (j && j.ok && j.profile && j.profile.data) { data = j.profile.data; app = j.profile.app || ''; } } catch (e) {} }
     if (!data && !conn && APP.oldLocal()) { data = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (/^mtf?_/.test(k)) data[k] = localStorage.getItem(k); } app = 'local'; }
+    if (!data && conn && opts.blank) data = { mtf_shop: JSON.stringify({ name: opts.blank }) };   // verified owner whose shop has no saved data yet: open it empty, same session
     if (!data) throw new Error('Old app not found');
     const ident = APP.shopIdentity(data, c);
     const tenant = opts.tenant || ident.tenant || (APP.S && !opts.asNew && APP.S.tenant.id) || 'bees';
@@ -381,12 +382,51 @@
     APP.save(); APP.toast('Added ' + added + ' leads' + (fixed ? ', updated ' + fixed + ' contacts' : '') + (skipped ? ', ' + skipped + ' already here' : '') + '.'); APP.lastAdd = { added, fixed, skipped }; return true;
   };
 
+  /* Returning owner restore by emailed one-time code (v3.0.5). The phone or email only picks the shop; the code mailed to the owner email on file is the proof. */
+  APP.restoreApi = 'https://script.google.com/macros/s/AKfycbyf_YH0HjBYbwKlV19zVDCvFrm76y4onhoaNMJOeec6YADUhcZMQAwnSBBlrz42GT-i-Q/exec';
+  APP.restoreCall = async function (body) {
+    const r = await fetch(APP.restoreApi, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
+    return r.json();
+  };
+  APP.restoreUI = function () {
+    const box = $('#rsPanel'); if (!box || !$('#rsOpen')) return;
+    let login = '';
+    const msg = t => { const m = $('#rsMsg'); if (m) m.textContent = t || ''; };
+    const stepLogin = () => {
+      box.innerHTML = '<label>Business phone or owner email<input id="rsLogin" type="text" inputmode="email" autocomplete="username" autocapitalize="off" placeholder="(555) 123-4567 or you@email.com"></label><button class="btn pri wide mt" id="rsSend" type="button">Email me a code</button><div class="muted sm mt" id="rsMsg" role="status"></div>';
+      $('#rsLogin').value = login;
+      $('#rsSend').onclick = async () => {
+        login = $('#rsLogin').value.trim(); if (!login) return msg('Type the business phone or the owner email.');
+        $('#rsSend').disabled = true; msg('Sending...');
+        try { const j = await APP.restoreCall({ action: 'ownerCodeRequest', login: login }); if (j && j.error === 'login') { $('#rsSend').disabled = false; return msg('That does not look like a phone number or an email.'); } if (j && j.error === 'busy') { $('#rsSend').disabled = false; return msg('Too many tries. Wait a few minutes and try again.'); } stepCode(); }
+        catch (e) { $('#rsSend').disabled = false; msg('Could not reach the server. Check your connection and try again.'); }
+      };
+    };
+    const stepCode = () => {
+      box.innerHTML = '<div class="muted sm" id="rsSent">If it is on file, a code was sent to the owner email. It expires in 10 minutes.</div><label>6-digit code<input id="rsCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456"></label><button class="btn pri wide mt" id="rsGo2" type="button">Get my shop back</button><div class="muted sm mt" id="rsMsg" role="status"></div><button class="lnk" id="rsBack" type="button">Use a different phone or email</button>';
+      $('#rsBack').onclick = stepLogin;
+      $('#rsGo2').onclick = async () => {
+        const code = $('#rsCode').value.replace(/\D/g, ''); if (code.length !== 6) return msg('Type the 6-digit code from the email.');
+        $('#rsGo2').disabled = true; msg('Checking...');
+        try {
+          const j = await APP.restoreCall({ action: 'ownerCodeVerify', login: login, code: code });
+          if (!j || !j.ok || !j.key) { $('#rsGo2').disabled = false; return msg(j && j.error === 'busy' ? 'Too many tries. Wait a few minutes and try again.' : 'That code did not work or it expired. Check it, or go back and ask for a new one.'); }
+          await APP.importOld(true, { api: APP.restoreApi, key: j.key }, { asNew: true, blank: (j.shop && j.shop.name) || 'My shop' });
+          $('#tabs').classList.remove('hide'); APP.go('money');
+        } catch (e) { $('#rsGo2').disabled = false; msg('Could not open the shop: ' + (e && e.message || 'try again') + '.'); }
+      };
+      $('#rsCode').focus();
+    };
+    $('#rsOpen').onclick = () => { if (box.classList.contains('hide')) { box.classList.remove('hide'); stepLogin(); $('#rsLogin').focus(); } else box.classList.add('hide'); };
+  };
+
   // ---------- first run (a new shop; returning owners skip this) ----------
   APP.firstRun = function () {
-    $('#main').innerHTML = '<div class="welcome"><h2>Set up your shop</h2><div class="muted">Takes 20 seconds. Your data stays on this phone.</div><label>Business name<input id="frName" placeholder="Your business"></label><label>Trade<select id="frTrade">' + ['hvac', 'plumbing', 'electrical', 'roofing', 'solar', 'landscaping', 'cleaning', 'pest', 'pool', 'handyman', 'general'].map(t => '<option>' + t + '</option>').join('') + '</select></label><label>Business phone<input id="frPhone" type="tel"></label><label>Your name<input id="frMe"></label><label>Your own cell (for test sends)<input id="frCell" type="tel"></label><button class="btn pri wide mt" id="frGo">Start</button>' +
+    $('#main').innerHTML = '<div class="welcome"><div class="rsbox" id="rsBox"><button class="btn pri wide" id="rsOpen" type="button">Already have a shop? Get it back</button><div class="muted sm mt">We email a 6-digit code to the owner email on file. No link needed.</div><div id="rsPanel" class="hide"></div></div><h2>Set up your shop</h2><div class="muted">Takes 20 seconds. Your data stays on this phone.</div><label>Business name<input id="frName" placeholder="Your business"></label><label>Trade<select id="frTrade">' + ['hvac', 'plumbing', 'electrical', 'roofing', 'solar', 'landscaping', 'cleaning', 'pest', 'pool', 'handyman', 'general'].map(t => '<option>' + t + '</option>').join('') + '</select></label><label>Business phone<input id="frPhone" type="tel"></label><label>Your name<input id="frMe"></label><label>Your own cell (for test sends)<input id="frCell" type="tel"></label><button class="btn pri wide mt" id="frGo">Start</button>' +
       '<div class="muted sm mt">Coming back? Open your restore link, or <label class="lnk">restore from a backup file<input type="file" id="frFile" class="hide" accept=".json"></label>.</div>' +
       ((APP.oldConn() || APP.oldLocal()) ? '<button class="btn wide mt" id="frOld" type="button">Open my existing shop</button>' : '') + '</div>';
     $('#tabs').classList.add('hide');
+    APP.restoreUI();
     if ($('#frOld')) $('#frOld').onclick = async () => { try { await APP.importOld(true); $('#tabs').classList.remove('hide'); APP.go('money'); } catch (e) { alert(e.message); } };
     $('#frGo').onclick = () => {
       const name = $('#frName').value.trim() || 'My shop', tr = $('#frTrade').value, id = name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 16) || 'shop';
