@@ -319,6 +319,7 @@
 
   // ---------- migration from the old app (v2.x profile.data) ----------
   function J(s, dflt) { try { return typeof s === 'string' ? JSON.parse(s) : (s == null ? dflt : s); } catch (e) { return dflt; } }
+  function ledgerIn(raw) { const x = J(raw, null), a = x && Array.isArray(x.entries) ? x.entries : []; return a.filter(e => e && e.id && e.at).map(e => ({ id: String(e.id), kind: e.kind === 'post' ? 'post' : 'email', at: +e.at, day: e.day || dayOf(+e.at), leadId: e.lead_id || '', platform: e.platform || '', url: e.url || '', to: e.to || '', subject: e.subject || '' })); }
   function migrate(profileData, opts) {
     opts = opts || {}; const d = profileData || {};
     const crm = J(d.mt_crm, {}) || {}, quotes = J(d.mt_quotes, []) || [], biz = J(d.mt_biz, {}) || {};
@@ -333,6 +334,7 @@
       if (rv.hvac && !st.settings.reviewLink) st.settings.reviewLink = String(rv.hvac).trim();
     }
     st.importedAt = opts.now || Date.now(); st.importedFrom = 'v2 ' + (opts.app || '');
+    st.effortLedger = ledgerIn(d.mt_efforts);
     const counts = { leads: 0, quotes: 0, invoices: 0, outreach: 0, touches: 0, ladders: 0, dnc: 0, jobs: 0, payouts: 0 };
     leadsIn.forEach(l => {
       const created = ptStampToMs(l.created) || ptStampToMs(l.updated) || st.importedAt;
@@ -340,7 +342,7 @@
         id: l.id, name: l.name || '', phone: l.phone || '', email: l.email || '', address: [l.address, l.city].filter(Boolean).join(', '),
         source: l.source || '', trade: l.pack || 'hvac', stage: l.stage || 'New', notes: l.notes || '', need: l.need || '',
         created, updated: l.updatedAt || ptStampToMs(l.updated) || created, nextStep: l.next_step || '', nextDate: l.next_date || '',
-        dnc: !!l.do_not_contact, dncReason: l.dnc_reason || '', touches: (l.touches || []).map(t => Object.assign({}, t)),
+        dnc: !!l.do_not_contact, dncReason: l.dnc_reason || '', asks: (l.asks && typeof l.asks === 'object') ? JSON.parse(JSON.stringify(l.asks)) : undefined, touches: (l.touches || []).map(t => Object.assign({}, t)),
         jobs: (l.jobs || []).map(j => Object.assign({}, j)), log: [], legacy: l,
         ladder: l.ladder_start ? { start: l.ladder_start, paused: l.ladder_paused || '' } : null,
         firstContactAt: 1, isNew: false,
@@ -355,7 +357,7 @@
     const outr = Array.isArray(crm.outreach) ? crm.outreach : Object.values(crm.outreach || {});
     outr.forEach(o => {
       const l = st.leads[o.lead_id]; if (!l) return;
-      l.log.push({ at: ptStampToMs(o.sent_pt) || 0, dir: o.direction === 'in' ? 'in' : 'out', ch: o.channel || 'other', text: o.message || '', note: o.result || '', legacyId: o.id });
+      l.log.push({ at: ptStampToMs(o.sent_pt) || 0, dir: o.direction === 'in' ? 'in' : 'out', ch: o.channel || 'other', text: o.message || '', note: o.result || '', legacyId: o.id, gid: o.gmail_id || '', fixed: o.fixed ? 1 : 0 });
       counts.outreach++;
     });
     Object.values(st.leads).forEach(l => {
@@ -696,15 +698,16 @@
   function markAsked(lead, key, now, text) {
     if (!lead || !key) return null;
     lead.asks = lead.asks || {};
-    lead.asks[key] = Object.assign({}, lead.asks[key], { review: 'asked', referral: 'asked' });
-    const e = { at: now == null ? Date.now() : now, dir: 'out', ch: 'text', text: text || 'Review and referral ask', kind: 'review', askKey: key };
+    const at = now == null ? Date.now() : now;
+    lead.asks[key] = Object.assign({}, lead.asks[key], { review: 'asked', referral: 'asked', at, via: 'text' });
+    const e = { at, dir: 'out', ch: 'text', text: text || 'Review and referral ask', kind: 'review', askKey: key };
     lead.log = (lead.log || []).concat([e]);
     (lead.touches || []).forEach(t => { if (t && !t.done && !t.removed && (t.kind === 'review' || /review/i.test(t.text || ''))) t.done = true; });
     return e;
   }
   function undoAsked(lead, key) {
     if (!lead || !key) return;
-    if (lead.asks && lead.asks[key]) { lead.asks[key].review = 'not asked'; lead.asks[key].referral = 'not asked'; }
+    if (lead.asks && lead.asks[key]) { lead.asks[key] = { review: 'not asked', referral: 'not asked', undone: true }; }
     lead.log = (lead.log || []).filter(e => !(e && e.askKey === key && e.kind === 'review'));
   }
   function queueReviewTouch(state, lead, now) {
@@ -745,17 +748,23 @@
     const ch = String(x.ch || x.channel || x.kind || '').toLowerCase();
     return /^(text|sms|email|mail|call|phone|post)$/.test(ch);
   }
-  function effortCount(state, now) {
-    const td = today(now), e = effortBucket(state, now);
-    let n = 0;
+  // v3.0.8: one pure count for any day. Logged sends and calls on lead logs, plus the effort ledger (Gmail outreach emails with no lead, and posts),
+  // plus the manual taps for that day. A ledger email that is already a line on a lead log is counted once, from the log.
+  function effortDay(state, day) {
+    let sent = 0, posts = 0, other = 0;
+    const gids = {};
     Object.values(state.leads || {}).forEach(l => {
-      (l.log || []).forEach(x => { if (logIsEffort(x, td)) n++; });
+      (l.log || []).forEach(x => { if (x && x.gid) gids[x.gid] = 1; if (logIsEffort(x, day)) { if (/^post$/i.test(String(x.ch || x.channel || x.kind || ''))) posts++; else sent++; } });
     });
-    Object.values(state.docs || {}).forEach(d => {
-      (d.sends || []).forEach(x => { if (logIsEffort(x, td)) n++; });
-    });
-    n += (e.calls || 0) + (e.posts || 0);
-    return { n, target: EFFORT_TARGET, date: td, calls: e.calls || 0, posts: e.posts || 0 };
+    Object.values(state.docs || {}).forEach(d => { (d.sends || []).forEach(x => { if (logIsEffort(x, day)) sent++; }); });
+    (state.effortLedger || []).forEach(e => { if (e.day !== day) return; if (e.kind === 'post') posts++; else if (!gids[e.id]) other++; });
+    const m = state.settings && state.settings.efforts && state.settings.efforts.date === day ? state.settings.efforts : null;
+    const calls = m ? (m.calls || 0) : 0, mposts = m ? (m.posts || 0) : 0;
+    return { n: sent + other + posts + calls + mposts, sent: sent + other, posts: posts + mposts, calls, target: EFFORT_TARGET, date: day };
+  }
+  function effortCount(state, now) {
+    const td = today(now); effortBucket(state, now);
+    return effortDay(state, td);
   }
   function addEffort(state, kind, now) {
     const e = effortBucket(state, now);
@@ -1036,6 +1045,13 @@
     const hit = (lead && lead.log || []).some(e => e.dir === 'out' && !e.test && e.at >= (paidAt || 0) && re.test(e.text || ''));
     return hit ? 'asked' : 'not asked';
   }
+  function askMeta(lead, key) {
+    const a = lead && lead.asks && lead.asks[key];
+    if (a && a.at) return { at: a.at, via: a.via || 'text' };
+    const e = (lead && lead.log || []).find(x => x.askKey === key && x.kind === 'review');
+    return e ? { at: e.at, via: e.ch === 'email' ? 'email' : 'text' } : null;
+  }
+  function shortDay(day) { if (!day) return ''; const d = new Date(day + 'T12:00:00Z'); return MON[d.getUTCMonth()] + ' ' + d.getUTCDate(); }
   function completed(state, now) {
     const items = [], seenDoc = {}, leads = (state && state.leads) || {};
     Object.values(leads).forEach(l => (l.jobs || []).forEach(j => {
@@ -1050,7 +1066,7 @@
       const pays = realPayments(d), last = pays.reduce((m, p) => Math.max(m, p.at || 0), 0), l = leads[d.leadId];
       items.push({ trade: tradeOf(state, d), key: d.id, leadId: d.leadId, name: (l && l.name) || (d.cust && d.cust.name) || '', what: ((d.charges || []).map(c => c.name || c.desc).filter(x => x && !/^invoice$/i.test(x))[0]) || d.found || 'Invoice ' + d.no, date: last ? dayOf(last) : '', amt: paidAmt(d), method: (pays[0] && pays[0].method) || '', no: d.no, paidAt: last });
     });
-    items.forEach(it => { const l = leads[it.leadId]; it.review = askStatus(l, it.key, 'review', it.paidAt); it.referral = askStatus(l, it.key, 'referral', it.paidAt); });
+    items.forEach(it => { const l = leads[it.leadId]; it.review = askStatus(l, it.key, 'review', it.paidAt); it.referral = askStatus(l, it.key, 'referral', it.paidAt); const m = (it.review !== 'not asked' || it.referral !== 'not asked') ? askMeta(l, it.key) : null; it.asked = it.review !== 'not asked' || it.referral !== 'not asked'; it.askAt = m ? m.at : 0; it.askVia = m ? m.via : ''; it.askLabel = it.asked ? 'Asked' + (m && m.at ? ' ' + shortDay(dayOf(m.at)) : '') + (m && m.via ? ' by ' + m.via : '') : ''; });
     items.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
     const td = today(now), ym = td.slice(0, 7);
     return { items, count: items.length, total: items.reduce((s, x) => s + x.amt, 0), month: items.filter(x => (x.date || '').slice(0, 7) === ym).reduce((s, x) => s + x.amt, 0), monthCount: items.filter(x => (x.date || '').slice(0, 7) === ym).length };
@@ -1059,7 +1075,7 @@
     hasQuote, hasInvoice, creditAmt, optionPrice, optionTotal, invoiceTotal, paidAmt, tipAmt, balance, brandOf, isKnockout, partnerOptions, partnerLine,
     optionRange, openAmount, isOpen, isSent, sentDay, ladderOrigin, stepDays, ladderDates, touchText, leadAgenda, nextTouchFor, lastOutTextDay, lastOutMsgDay, board, minsSince, waitLabel,
     lastIn, lastOut, RULES, rules, zoneOf, roundClean, laborPrice, partnerPrice, zonePrice, priceSuggest, sim, TEMPLATES, TEMPLATE_NAMES, tpl, fillDrop, msgCtx, message, clock, chaseList, cheatSheet, digits, prettyPhone, isMe, uid, migrate, blankState, nextNo, parseCSV, csvLeads, fill, first, realPayments,
-    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust, shortName, textWho, defaultQuoteOptions, GBB_TIERS, queueReviewTouch, reviewAskText, reviewAsk, reviewLinkOf, markAsked, undoAsked, smsHref, effortCount, addEffort, effortBucket, EFFORT_TARGET, scheduleNotes, scheduleWarn,
+    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust, shortName, textWho, defaultQuoteOptions, GBB_TIERS, queueReviewTouch, reviewAskText, reviewAsk, reviewLinkOf, markAsked, undoAsked, smsHref, effortCount, effortDay, addEffort, askMeta, shortDay, effortBucket, EFFORT_TARGET, scheduleNotes, scheduleWarn,
     pipeline, STAGES, STAGE_NAME, tradeOf, leadTrade, leadQuotes, leadCommit, paidDiagnostic, statusLine, limits, blocks, scheduled, conflicts, weekStrip, callBrief, callInfo, sanitizeDisplay, cityOf, shortNeed, lastTouchText, callOutcome, OUTCOMES, leadKind, bizDaysAfter, completed, ASKS };
   API.TOUCH = TOUCH;
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else { root.C3 = API; root.C3_TOUCH = TOUCH; }
