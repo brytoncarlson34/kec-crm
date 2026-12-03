@@ -102,6 +102,20 @@
     const last4 = d && d.length >= 4 ? d.slice(-4) : '';
     return n && last4 ? n + ' \u00b7 ' + last4 : n;
   }
+  // v3.0.10: a queued one-tap can go to a supplier/partner number instead of the lead
+  function touchRecipient(t) {
+    if (!t) return null;
+    const phone = digits(t.phone || t.to_phone || t.toPhone || '');
+    const to = String(t.to || t.to_name || t.toName || '').trim();
+    if (!phone) return null;
+    return { phone: phone, to: to };
+  }
+  function whoLabel(name, phone) {
+    const n = String(name || '').trim();
+    const d = digits(phone);
+    const last4 = d && d.length >= 4 ? d.slice(-4) : '';
+    return n && last4 ? n + ' \u00b7 ' + last4 : n;
+  }
   function fill(t, ctx) { return String(t || '').replace(/\{(\w+)\}/g, (m, k) => ctx[k] != null && ctx[k] !== '' ? ctx[k] : '').replace(/\s+([.,!?])/g, '$1').replace(/ {2,}/g, ' ').trim(); }
   const TOUCH = {
     quote: [
@@ -206,7 +220,8 @@
   function leadAgenda(state, lead, now) {
     const td = today(now), items = [];
     if (!lead || lead.dnc || leadHeld(lead)) return [];
-    const customs = (lead.touches || []).filter(t => !t.removed && !t.done);
+    const allCustom = (lead.touches || []).filter(t => !t.removed && !t.done);
+    const customs = allCustom.filter(t => !touchRecipient(t));
     const used = new Set();
     const lastCustom = customs.reduce((m, t) => t && t.date && (!m || t.date > m) ? t.date : m, '');
     const docs = Object.values(state.docs || {}).filter(d => d.leadId === lead.id && isSent(d) && isOpen(d) && !isDead(d) && !docHeld(d));
@@ -230,14 +245,20 @@
     // leftover customs (dates that are not auto-ladder days) still belong on the lead's open sent quote, so the Coming up / due-today card can show "Next text …"
     const primary = docs[0];
     customs.filter(t => !used.has(t.id)).forEach(t => items.push({ leadId: lead.id, docId: primary ? primary.id : '', step: -1, date: t.date, origDate: t.date, text: t.text, customId: t.id, amt: primary ? openAmount(primary) : 0, kind: 'custom' }));
+    // a one-tap to a supplier/partner is not a customer follow-up: keep it off the quote card
+    allCustom.filter(t => touchRecipient(t) && !used.has(t.id)).forEach(t => {
+      const rec = touchRecipient(t);
+      items.push({ leadId: lead.id, docId: '', step: -1, date: t.date, origDate: t.date, text: t.text, customId: t.id, amt: 0, kind: 'custom', phone: rec.phone, to: rec.to });
+    });
     // never two texts a day: a lead already texted today moves to tomorrow; same-day items spread to the next free day
+    // a text to a different recipient does not consume the customer's day and is not deferred if the customer was already messaged
     const texted = lastOutMsgDay(lead);
     items.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (b.kind === 'custom') - (a.kind === 'custom') || b.amt - a.amt);
     // a due (past) item counts as today
     items.forEach(it => { if (it.date < td) { it.overdue = diffDays(it.date, td); it.date = td; } });
     const taken = new Set(); if (texted === td) taken.add(td);
     items.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (b.kind === 'custom') - (a.kind === 'custom') || b.amt - a.amt);
-    items.forEach(it => { let d = it.date; while (taken.has(d)) d = addDays(d, 1); if (d !== it.date) it.moved = true; it.date = d; taken.add(d); });
+    items.forEach(it => { if (it.phone) return; let d = it.date; while (taken.has(d)) d = addDays(d, 1); if (d !== it.date) it.moved = true; it.date = d; taken.add(d); });
     items.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
     return items;
   }
@@ -835,7 +856,7 @@
     const jobTrade = (l, id) => { const j = (l.jobs || []).find(x => x && x.id === id); return j && j.pack ? String(j.pack).toLowerCase() : leadTrade(l); };
     const qrows = b.open.concat(b.awaiting, b.held).filter(r => r.doc && r.lead && hasQuote(r.doc) && !hasInvoice(r.doc));
     qrows.forEach(r => { const p = P(r.lead, tradeOf(state, r.doc)); if (!p.f.q || (r.doc.sentAt || 0) > (p.f.q.doc.sentAt || 0)) p.f.q = r; p.f.status = statusLine(state, r.lead, now); });
-    b.dueToday.forEach(r => { if (!r.lead) return; if (r.doc && r.doc.id) { const p = P(r.lead, tradeOf(state, r.doc)); if (p.f.q && p.f.q.doc.id === r.doc.id) p.f.due = r; else if (!hasQuote(r.doc) || hasInvoice(r.doc)) p.f.due = p.f.due || r; } else P(r.lead).f.textDue = r; });
+    b.dueToday.forEach(r => { if (!r.lead) return; if (r.doc && r.doc.id) { const p = P(r.lead, tradeOf(state, r.doc)); if (p.f.q && p.f.q.doc.id === r.doc.id) p.f.due = r; else if (!hasQuote(r.doc) || hasInvoice(r.doc)) p.f.due = p.f.due || r; } else if (r.next && touchRecipient(r.next)) { const rec = touchRecipient(r.next); const p = P(r.lead, 'to:' + rec.phone); p.brand = rec.to || 'Supplier'; p.f.textDue = r; } else P(r.lead).f.textDue = r; });
     b.upcoming.forEach(r => { if (r.lead && r.doc) { const p = P(r.lead, tradeOf(state, r.doc)); if (p.f.q && p.f.q.doc.id === r.doc.id) p.f.up = r; } });
     b.committed.forEach(r => { const p = P(r.lead, tradeOf(state, r.doc)); p.f.commit = r; });
     b.drafts.forEach(r => { if (r.lead) P(r.lead, tradeOf(state, r.doc)).f.draft = r; });
@@ -852,7 +873,7 @@
       const f = p.f, l = p.lead;
       if (l.dnc) { p.stage = ''; return; }
       const flagsOnly = !f.q && !f.commit && !f.draft && !f.owed && !f.booking && !f.collect && !f.paid;
-      if (flagsOnly) { const alt = Object.values(pairs).find(o => o !== p && o.lead === l && (o.f.q || o.f.commit || o.f.booking || o.f.collect || o.f.owed || o.f.paid)); if (alt) { ['reply', 'newLead', 'call', 'textDue'].forEach(k => { if (f[k] && !alt.f[k]) alt.f[k] = f[k]; }); p.drop = true; return; } }
+      if (flagsOnly) { const alt = Object.values(pairs).find(o => o !== p && o.lead === l && (o.f.q || o.f.commit || o.f.booking || o.f.collect || o.f.owed || o.f.paid)); if (alt) { if (f.textDue && f.textDue.next && f.textDue.next.phone) return; ['reply', 'newLead', 'call', 'textDue'].forEach(k => { if (f[k] && !alt.f[k]) alt.f[k] = f[k]; }); p.drop = true; return; } }
     });
     Object.keys(pairs).forEach(k => { if (pairs[k].drop) delete pairs[k]; });
     Object.values(pairs).forEach(p => {
@@ -1075,7 +1096,7 @@
     hasQuote, hasInvoice, creditAmt, optionPrice, optionTotal, invoiceTotal, paidAmt, tipAmt, balance, brandOf, isKnockout, partnerOptions, partnerLine,
     optionRange, openAmount, isOpen, isSent, sentDay, ladderOrigin, stepDays, ladderDates, touchText, leadAgenda, nextTouchFor, lastOutTextDay, lastOutMsgDay, board, minsSince, waitLabel,
     lastIn, lastOut, RULES, rules, zoneOf, roundClean, laborPrice, partnerPrice, zonePrice, priceSuggest, sim, TEMPLATES, TEMPLATE_NAMES, tpl, fillDrop, msgCtx, message, clock, chaseList, cheatSheet, digits, prettyPhone, isMe, uid, migrate, blankState, nextNo, parseCSV, csvLeads, fill, first, realPayments,
-    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust, shortName, textWho, defaultQuoteOptions, GBB_TIERS, queueReviewTouch, reviewAskText, reviewAsk, reviewLinkOf, markAsked, undoAsked, smsHref, effortCount, effortDay, addEffort, askMeta, shortDay, effortBucket, EFFORT_TARGET, scheduleNotes, scheduleWarn,
+    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust, shortName, textWho, touchRecipient, whoLabel, defaultQuoteOptions, GBB_TIERS, queueReviewTouch, reviewAskText, reviewAsk, reviewLinkOf, markAsked, undoAsked, smsHref, effortCount, effortDay, addEffort, askMeta, shortDay, effortBucket, EFFORT_TARGET, scheduleNotes, scheduleWarn,
     pipeline, STAGES, STAGE_NAME, tradeOf, leadTrade, leadQuotes, leadCommit, paidDiagnostic, statusLine, limits, blocks, scheduled, conflicts, weekStrip, callBrief, callInfo, sanitizeDisplay, cityOf, shortNeed, lastTouchText, callOutcome, OUTCOMES, leadKind, bizDaysAfter, completed, ASKS };
   API.TOUCH = TOUCH;
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else { root.C3 = API; root.C3_TOUCH = TOUCH; }

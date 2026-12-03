@@ -175,34 +175,47 @@
   APP.typeName = typeName;
   function touchRow(r, td, p) {
     const l = r.lead, n = r.next, d = r.doc;
-    const label = d ? typeName(d) + ' ' + esc(d.no) + ' · ' + (n.step >= 0 ? 'Day ' + n.day + ' text' : 'Queued text') + (n.overdue ? ' (was due ' + esc(C.niceDay(n.origDate)) + ')' : '') : 'Queued text';
-    const ch = C.preferChannel(l), verb = ch === 'email' ? 'Email' : 'Text';
-    return '<div class="card touch pair"' + (p ? ' data-lead="' + esc(p.leadId) + '" data-trade="' + esc(p.trade) + '"' : ' data-lead="' + esc(l.id) + '"') + '><div class="row"><div class="grow" data-act="go" data-v="lead" data-id="' + esc(l.id) + '"><b>' + esc(l.name) + '</b><div class="muted">' + label + '</div></div>' + (d ? '<div class="amt">' + rowAmt(r) + '</div>' : '') + '</div>' +
-      '<div class="tt">' + esc(n.text) + '</div><div class="row gap"><button class="btn pri grow" data-act="sendTouch" data-lead="' + esc(l.id) + '" data-doc="' + esc(n.docId) + '" data-step="' + n.step + '" data-cid="' + esc(n.customId) + '">' + verb + ' ' + esc(C.textWho(l)) + '</button>' +
-      (d ? '<button class="btn" data-act="resend" data-id="' + esc(d.id) + '">Send PDF again</button>' : '') + '</div></div>';
+    const rec = C.touchRecipient(n);
+    const who = rec ? { name: rec.to || 'them', phone: rec.phone } : l;
+    const label = rec ? ('To ' + esc(rec.to || 'them') + ' \u00b7 ' + esc(C.prettyPhone(rec.phone)) + ' \u00b7 Queued text') : (d ? typeName(d) + ' ' + esc(d.no) + ' \u00b7 ' + (n.step >= 0 ? 'Day ' + n.day + ' text' : 'Queued text') + (n.overdue ? ' (was due ' + esc(C.niceDay(n.origDate)) + ')' : '') : 'Queued text');
+    const ch = rec ? 'text' : C.preferChannel(l), verb = ch === 'email' ? 'Email' : 'Text';
+    const title = rec ? ('To ' + (rec.to || 'them')) : l.name;
+    return '<div class="card touch pair"' + (p ? ' data-lead="' + esc(p.leadId) + '" data-trade="' + esc(p.trade) + '"' : ' data-lead="' + esc(l.id) + '"') + (rec ? ' data-to="' + esc(rec.to || '') + '"' : '') + '><div class="row"><div class="grow" data-act="go" data-v="lead" data-id="' + esc(l.id) + '"><b>' + esc(title) + '</b><div class="muted">' + label + '</div></div>' + (d && !rec ? '<div class="amt">' + rowAmt(r) + '</div>' : '') + '</div>' +
+      '<div class="tt">' + esc(n.text) + '</div><div class="row gap"><button class="btn pri grow" data-act="sendTouch" data-lead="' + esc(l.id) + '" data-doc="' + esc(n.docId) + '" data-step="' + n.step + '" data-cid="' + esc(n.customId) + '">' + verb + ' ' + esc(rec ? C.whoLabel(rec.to || 'them', rec.phone) : C.textWho(l)) + '</button>' +
+      (d && !rec ? '<button class="btn" data-act="resend" data-id="' + esc(d.id) + '">Send PDF again</button>' : '') + '</div></div>';
   }
   // v3.0.9: same sheet as the review ask - preview first, Open Messages opens sms:/mailto:, then mark sent with Undo. Nothing is sent from the app.
   APP.acts.sendTouch = function (ds) {
-    const l = APP.lead(ds.lead); if (!l || l.dnc) return APP.toast('Do not contact.');
-    if (C.leadHeld(l)) return APP.toast('This lead is on hold.');
-    if (C.lastOutMsgDay(l) === C.today(APP.now())) return APP.toast('Already messaged today. Next one tomorrow.');
-    const ag = C.leadAgenda(APP.S, l, APP.now()).find(it => it.docId === (ds.doc || '') && String(it.step) === ds.step && it.customId === (ds.cid || ''));
+    const l = APP.lead(ds.lead); if (!l) return;
+    const ag0 = C.leadAgenda(APP.S, l, APP.now()).find(it => it.docId === (ds.doc || '') && String(it.step) === ds.step && it.customId === (ds.cid || ''));
+    const rec = C.touchRecipient(ag0 || {});
+    if (!rec) {
+      if (l.dnc) return APP.toast('Do not contact.');
+      if (C.leadHeld(l)) return APP.toast('This lead is on hold.');
+      if (C.lastOutMsgDay(l) === C.today(APP.now())) return APP.toast('Already messaged today. Next one tomorrow.');
+    }
+    const ag = ag0;
     if (!ag) return APP.toast('Nothing due.');
-    const ch = C.preferChannel(l);
-    const d0 = ag.docId ? APP.doc(ag.docId) : null;
+    const ch = rec ? 'text' : C.preferChannel(l);
+    const d0 = (!rec && ag.docId) ? APP.doc(ag.docId) : null;
     const subj = d0 ? (APP.typeName(d0) + ' ' + d0.no) : '';
-    const href = ch === 'email' ? APP.mailHref(l.email, subj, ag.text) : APP.smsHref(l.phone, ag.text);
-    APP._touch = { lead: l.id, doc: ag.docId || '', step: String(ag.step), cid: ag.customId || '', href: href, ch: ch, body: ag.text };
-    APP.sheet('<h3>' + (ch === 'email' ? 'Email ' : 'Text ') + esc(C.textWho(l)) + '</h3><div class="muted sm">Opens ' + (ch === 'email' ? 'Mail' : 'Messages') + ' with this text. You tap Send. Nothing is sent from the app.</div>' +
+    const href = ch === 'email' ? APP.mailHref(l.email, subj, ag.text) : APP.smsHref(rec ? rec.phone : l.phone, ag.text);
+    const who = rec ? { name: rec.to || 'them', phone: rec.phone } : l;
+    APP._touch = { lead: l.id, doc: ag.docId || '', step: String(ag.step), cid: ag.customId || '', href: href, ch: ch, body: ag.text, rec: rec };
+    APP.sheet('<h3>' + (ch === 'email' ? 'Email ' : 'Text ') + esc(rec ? C.whoLabel(rec.to || 'them', rec.phone) : C.textWho(l)) + '</h3><div class="muted sm">' + (rec ? 'To <span id="touchTo">' + esc(C.prettyPhone(rec.phone)) + '</span>. ' : '') + 'Opens ' + (ch === 'email' ? 'Mail' : 'Messages') + ' with this text. You tap Send. Nothing is sent from the app.</div>' +
       '<div class="msgpv" id="touchPreview">' + esc(ag.text) + '</div>' +
       '<button class="btn pri wide mt" data-act="touchOpen">Open ' + (ch === 'email' ? 'Mail' : 'Messages') + '</button>' +
       ((ch === 'email' ? l.email : l.phone) ? '' : '<div class="muted sm mt">No ' + (ch === 'email' ? 'email' : 'phone') + ' on file. The text is still ready to copy.</div>'));
   };
   APP.acts.touchOpen = function () {
     const t = APP._touch; if (!t) return;
-    const l = APP.lead(t.lead); if (!l || l.dnc) { APP.closeSheet(); return APP.toast('Do not contact.'); }
-    if (C.leadHeld(l)) { APP.closeSheet(); return APP.toast('This lead is on hold.'); }
-    if (C.lastOutMsgDay(l) === C.today(APP.now())) { APP.closeSheet(); return APP.toast('Already messaged today. Next one tomorrow.'); }
+    const l = APP.lead(t.lead); if (!l) return;
+    const rec = t.rec || null;
+    if (!rec) {
+      if (l.dnc) { APP.closeSheet(); return APP.toast('Do not contact.'); }
+      if (C.leadHeld(l)) { APP.closeSheet(); return APP.toast('This lead is on hold.'); }
+      if (C.lastOutMsgDay(l) === C.today(APP.now())) { APP.closeSheet(); return APP.toast('Already messaged today. Next one tomorrow.'); }
+    }
     const ag = C.leadAgenda(APP.S, l, APP.now()).find(it => it.docId === (t.doc || '') && String(it.step) === String(t.step) && it.customId === (t.cid || ''));
     if (!ag) { APP.closeSheet(); return APP.toast('Nothing due.'); }
     if (t.ch === 'email') {
@@ -262,7 +275,7 @@
     h += '<div class="k mt">Log what happened</div><div class="chips">' + [['replied', 'Replied'], ['booked', 'Booked'], ['won', 'Won'], ['lost', 'Lost'], ['noanswer', 'No answer']].map(([k, t]) => '<button class="chip" data-act="outcome" data-x="' + k + '" data-id="' + esc(l.id) + '">' + t + '</button>').join('') + '</div>';
     if (l.booking && l.booking.date) h += '<div class="banner" id="bookedBanner">Booked ' + esc(C.niceDay(l.booking.date)) + (l.booking.time ? ' at ' + esc(C.clock(l.booking.time)) : '') + (l.booking.what ? ': ' + esc(l.booking.what) : '') + (l.booking.amount ? ' · ' + C.money(l.booking.amount) : '') + '</div>';
     h += '<div class="card mt"><div class="k">Next step</div><div>' + esc(l.nextStep || 'None set') + (l.nextDate ? ' <span class="muted">· ' + esc(C.niceDay(l.nextDate)) + '</span>' : '') + '</div><button class="lnk" data-act="editNext" data-id="' + esc(l.id) + '">Change</button></div>';
-    if (ag.length) h += '<h3 class="sec">Follow-up ' + (ch === 'email' ? 'emails' : 'texts') + ' (you tap Send)</h3>' + ag.slice(0, 8).map(it => '<div class="card"><div class="row"><b class="grow">' + esc(C.niceDay(it.date)) + (it.date <= C.today(APP.now()) ? ' <span class="tag">due</span>' : '') + '</b><span class="muted sm">' + (it.step >= 0 ? 'Day ' + it.day : 'Queued') + '</span></div><div class="tt">' + esc(it.text) + '</div>' + (it.date <= C.today(APP.now()) ? '<button class="btn pri sm" data-act="sendTouch" data-lead="' + esc(l.id) + '" data-doc="' + esc(it.docId) + '" data-step="' + it.step + '" data-cid="' + esc(it.customId) + '">' + (ch === 'email' ? 'Email now' : 'Text now') + '</button>' : '') + '</div>').join('');
+    if (ag.length) h += '<h3 class="sec">Follow-up ' + (ch === 'email' ? 'emails' : 'texts') + ' (you tap Send)</h3>' + ag.slice(0, 8).map(it => { const rec = C.touchRecipient(it); return '<div class="card"><div class="row"><b class="grow">' + esc(C.niceDay(it.date)) + (it.date <= C.today(APP.now()) ? ' <span class="tag">due</span>' : '') + '</b><span class="muted sm">' + (rec ? 'To ' + esc(rec.to || 'them') : (it.step >= 0 ? 'Day ' + it.day : 'Queued')) + '</span></div>' + (rec ? '<div class="muted sm">To ' + esc(C.prettyPhone(rec.phone)) + '</div>' : '') + '<div class="tt">' + esc(it.text) + '</div>' + (it.date <= C.today(APP.now()) ? '<button class="btn pri sm" data-act="sendTouch" data-lead="' + esc(l.id) + '" data-doc="' + esc(it.docId) + '" data-step="' + it.step + '" data-cid="' + esc(it.customId) + '">' + ((rec || ch !== 'email') ? 'Text now' : 'Email now') + '</button>' : '') + '</div>'; }).join('');
     if (docs.length) h += '<h3 class="sec">Quotes and invoices</h3>' + docs.map(d => APP.docRow(d)).join('');
     if ((l.jobs || []).length) h += '<h3 class="sec">Jobs</h3>' + l.jobs.map(j => '<div class="card"><b>' + esc(j.type || 'Job') + '</b> <span class="muted">' + esc(String(j.start || '').slice(0, 10)) + '</span><div class="muted">' + (j.amount ? C.money(j.amount) + ' · ' : '') + esc(j.pay_status || '') + '</div></div>').join('');
     h += '<h3 class="sec">Timeline</h3>' + ((l.log || []).slice().reverse().slice(0, 40).map(e => '<div class="tl ' + (e.dir === 'in' ? 'in' : '') + (e.test ? ' test' : '') + '"><span class="muted sm">' + esc(C.stampOf(e.at)) + ' · ' + (e.test ? 'TEST · ' : '') + (e.dir === 'in' ? 'Reply' : 'Sent') + ' · ' + esc(e.ch) + '</span><div>' + esc(e.text).slice(0, 400) + '</div></div>').join('') || '<div class="empty">No messages yet.</div>');
