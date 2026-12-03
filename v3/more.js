@@ -316,11 +316,14 @@
       const keep = APP.S; let nl = 0, nd = 0;
       Object.values(s.leads).forEach(l => { if (!keep.leads[l.id]) { keep.leads[l.id] = l; nl++; } });
       // the server may have ended a quote (replaced, closed, void) or removed a queued text since this phone last pulled. Only those safe, one-way changes are copied.
-      let ne = 0; const DEAD = ['superseded', 'closed', 'void'];
-      Object.values(s.docs).forEach(d => { const k = keep.docs[d.id]; if (k && DEAD.includes(d.status) && !DEAD.includes(k.status) && !(k.payments || []).length) { k.status = d.status; if (d.supersededBy) k.supersededBy = d.supersededBy; if (d.closedReason) k.closedReason = d.closedReason; ne++; } });
-      Object.values(s.leads).forEach(l => { const k = keep.leads[l.id]; if (!k) return; (l.touches || []).forEach(t => { const kt = (k.touches || []).find(x => x.id === t.id); if (kt && t.removed && !kt.removed) { kt.removed = t.removed; kt.status = t.status || kt.status; ne++; } }); });
+      let ne = 0, ng = 0; const DEAD = ['superseded', 'closed', 'void'];
+      Object.values(s.docs).forEach(d => { const k = keep.docs[d.id]; if (!k || (k.payments || []).length || k.won) return;
+        if (DEAD.includes(d.status) && !DEAD.includes(k.status)) { k.status = d.status; if (d.supersededBy) k.supersededBy = d.supersededBy; if (d.closedReason) k.closedReason = d.closedReason; ne++; }
+        if (!DEAD.includes(d.status) && DEAD.includes(k.status)) { k.status = d.status || 'sent'; if (d.supersededBy) k.supersededBy = d.supersededBy; else delete k.supersededBy; if (d.closedReason) k.closedReason = d.closedReason; else delete k.closedReason; ng++; }   // v3.0.9: a record fix can reopen a quote this phone had marked superseded
+      });
+      Object.values(s.leads).forEach(l => { const k = keep.leads[l.id]; if (!k) return; k.touches = k.touches || []; (l.touches || []).forEach(t => { const kt = k.touches.find(x => x.id === t.id); if (kt && t.removed && !kt.removed) { kt.removed = t.removed; kt.status = t.status || kt.status; ne++; } if (kt && !t.removed && !t.done && kt.removed && !kt.done) { delete kt.removed; if (kt.status === 'canceled-superseded') delete kt.status; if (t.date) kt.date = t.date; if (t.text) kt.text = t.text; ng++; } if (!kt && t.id && !t.removed && !t.done) { k.touches.push(Object.assign({}, t)); ng++; } }); });   // v3.0.9: new or restored queued one-tap texts land on this phone
       // v3.0.8: Gmail-logged outreach and posts, review asks marked by email, and server-corrected bot lines come in one way. Nothing here overwrites v3 work.
-      let ng = 0; const have = {}; keep.effortLedger = keep.effortLedger || []; keep.effortLedger.forEach(e => { have[e.id] = 1; });
+      const have = {}; keep.effortLedger = keep.effortLedger || []; keep.effortLedger.forEach(e => { have[e.id] = 1; });
       (s.effortLedger || []).forEach(e => { if (!have[e.id]) { keep.effortLedger.push(e); ng++; } });
       Object.values(s.leads).forEach(l => {
         const k = keep.leads[l.id]; if (!k) return; k.log = k.log || [];
