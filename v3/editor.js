@@ -24,7 +24,7 @@
   APP.views.edit = function (id) {
     const d = APP.doc(id); if (!d) return '<div class="empty">Not found.</div>';
     const b = APP.brand(d), favs = APP.S.pricebook.filter(p => p.star && (!p.trade || p.trade === d.trade)).slice(0, 8);
-    let h = '<button class="back" data-act="go" data-v="docs">‹ Done</button><div class="bar"><h2 class="grow">' + esc(APP.typeName(d)) + ' ' + esc(d.no) + '</h2></div>';
+    let h = '<button class="back" data-act="back" data-v="docs">‹ Done</button><div class="bar"><h2 class="grow">' + esc(APP.typeName(d)) + ' ' + esc(d.no) + '</h2></div>';
     h += '<div class="seg">' + [['quote', 'Quote'], ['invoice', 'Invoice'], ['combo', 'Invoice + quote']].map(([k, t]) => '<button class="' + (d.type === k ? 'on' : '') + '" data-act="setType" data-x="' + k + '">' + t + '</button>').join('') + '</div>';
     if (APP.S.brands.length > 1) h += '<div class="seg">' + APP.S.brands.map(x => '<button class="' + (x.id === d.brandId ? 'on' : '') + '" data-act="setBrand" data-x="' + esc(x.id) + '">' + esc(x.name) + '</button>').join('') + '</div>';
     h += '<div class="seg">' + [[1, 'In town'], [2, 'Out of town (zone 2)']].map(([z, t]) => '<button class="' + ((d.zone || 1) === z ? 'on' : '') + '" data-act="setZone" data-x="' + z + '">' + t + '</button>').join('') + '</div>';
@@ -262,7 +262,7 @@
   APP.views.doc = function (id) {
     const d = APP.doc(id); if (!d) return '<div class="empty">Not found.</div>';
     const l = APP.lead(d.leadId), nt = C.nextTouchFor(APP.S, d, APP.now());
-    let h = '<button class="back" data-act="go" data-v="' + (l ? 'lead' : 'docs') + '" data-id="' + esc(l ? l.id : '') + '">‹ ' + esc(l ? l.name : 'Back') + '</button><h2>' + esc(APP.typeName(d)) + ' ' + esc(d.no) + '</h2>';
+    let h = '<button class="back" data-act="back" data-v="' + (l ? 'lead' : 'docs') + '" data-id="' + esc(l ? l.id : '') + '">‹ ' + esc(l ? l.name : 'Back') + '</button><h2>' + esc(APP.typeName(d)) + ' ' + esc(d.no) + '</h2>';
     h += '<div class="muted">' + esc(d.cust.name) + ' · ' + esc(C.niceDay(d.date)) + (d.validUntil && C.hasQuote(d) ? ' · good through ' + esc(C.niceDay(d.validUntil)) : '') + '</div>';
     if (d.outcome && !d.won) h += '<div class="banner">' + esc(d.outcome) + '</div>';
     if (d.status === 'superseded') h += '<div class="banner">Replaced' + (d.supersededBy ? ': ' + esc(d.supersededBy) : '') + '. No follow-ups.</div>';

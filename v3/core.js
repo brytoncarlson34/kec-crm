@@ -153,11 +153,13 @@
       if (seen[k]) return; seen[k] = 1;
       out.push({ date, time: time || '', what: what || '', amount: whole(amount), jobId: jobId || '' });
     };
-    if (l.booking && l.booking.date) add(l.booking.date, l.booking.time, l.booking.what, l.booking.amount, l.booking.jobId);
+    const bj = l.booking && l.booking.jobId && (l.jobs || []).find(j => j && j.id === l.booking.jobId);
+    const bookingDone = !!(bj && (bj.done || bj.canceled || (/^paid/i.test(String(bj.pay_status || '')) && l.booking.date <= td)));
+    if (l.booking && l.booking.date && !bookingDone) add(l.booking.date, l.booking.time, l.booking.what, l.booking.amount, l.booking.jobId);
     (l.jobs || []).forEach(j => {
       if (!j || j.done || j.canceled) return;
-      const w = jobWhen(j);
-      if (l.booking && l.booking.date === w.date && (!l.booking.jobId || l.booking.jobId === j.id)) return;
+      const w = jobWhen(j); if (/^paid/i.test(String(j.pay_status || '')) && w.date <= td) return;   // done and paid today: it is Completed, not Booked
+      if (l.booking && l.booking.date === w.date && (!l.booking.jobId || l.booking.jobId === j.id) && !bookingDone) return;
       add(w.date, w.time, j.type || j.note || '', j.amount, j.id);
     });
     out.sort((a, b) => (a.date + (a.time || '')) < (b.date + (b.time || '')) ? -1 : 1);
@@ -281,11 +283,29 @@
       bookingsAhead(l, now).forEach(bk => out.booked.push({ lead: l, booking: bk, id: l.id, name: l.name }));
     });
     out.booked.sort((a, b) => (a.booking.date + (a.booking.time || '')) < (b.booking.date + (b.booking.time || '')) ? -1 : 1);
+    // v3.0.6: one current quote per customer (the newest sent one; older open quotes are superseded), verbal-yes quotes become committed jobs, paid-diagnostic quotes wait on the customer.
+    out.committed = []; out.awaiting = []; out.superseded = [];
+    const byLead = {}, gone = new Set();
+    out.open.concat(out.held).forEach(r => { if (r.doc && r.lead && hasQuote(r.doc) && !hasInvoice(r.doc) && isSent(r.doc)) (byLead[r.lead.id + '|' + tradeOf(state, r.doc)] = byLead[r.lead.id + '|' + tradeOf(state, r.doc)] || []).push(r); });
+    Object.values(byLead).forEach(rows => {
+      rows.sort((a, b) => (b.doc.sentAt || b.doc.created || 0) - (a.doc.sentAt || a.doc.created || 0));
+      rows.slice(1).forEach(r => { gone.add(r); out.superseded.push(r); out.total -= r.amt; });
+    });
+    const keepRow = r => !gone.has(r);
+    ['open', 'held', 'dueToday', 'upcoming'].forEach(k => { out[k] = out[k].filter(keepRow); });
+    const moved = new Set();
+    out.open.concat(out.held).forEach(r => {
+      if (!r.doc || !r.lead || !hasQuote(r.doc) || hasInvoice(r.doc)) return;
+      const c = leadCommit(state, r.lead, now);
+      if (c && c.doc.id === r.doc.id) { moved.add(r); out.committed.push(Object.assign(r, { commit: c })); return; }
+      if (out.held.includes(r) && !leadHeld(r.lead) && !r.lead.dnc && paidDiagnostic(state, r.lead)) { moved.add(r); out.awaiting.push(Object.assign(r, { status: statusLine(state, r.lead, now) })); }
+    });
+    ['open', 'held', 'dueToday', 'upcoming'].forEach(k => { out[k] = out[k].filter(r => !moved.has(r)); });
     out.toCall = Object.values(leads).filter(l => !l.dnc && !leadHeld(l) && l.nextDate && l.nextDate <= td && !['Lost', 'Paid'].includes(l.stage) && /\b(call|ring)\b/i.test(l.nextStep || '') && !/find (a |the )?phone/i.test(l.nextStep || ''));
     // money owed includes held unpaid invoices (real money); quotes to chase do not include held or replaced quotes
     out.owed = docs.filter(d => hasInvoice(d) && !isDead(d) && balance(d) > 0).reduce((s2, d) => s2 + balance(d), 0) + out.jobs.reduce((s2, r) => s2 + r.amt, 0);
-    out.quoted = out.open.filter(r => !(hasInvoice(r.doc) && balance(r.doc) > 0)).reduce((s2, r) => s2 + r.amt, 0);
-    out.quoteCount = out.open.filter(r => !(hasInvoice(r.doc) && balance(r.doc) > 0)).length;
+    out.quoted = out.open.concat(out.awaiting).filter(r => !(hasInvoice(r.doc) && balance(r.doc) > 0)).reduce((s2, r) => s2 + r.amt, 0);
+    out.quoteCount = out.open.concat(out.awaiting).filter(r => !(hasInvoice(r.doc) && balance(r.doc) > 0)).length;
     out.replies.sort((a, b) => b.wait - a.wait); out.newLeads.sort((a, b) => b.wait - a.wait);
     const owedFirst = r => r.doc && hasInvoice(r.doc) && balance(r.doc) > 0 ? 0 : r.doc ? 1 : 2; out.dueToday.sort((a, b) => owedFirst(a) - owedFirst(b) || b.amt - a.amt); out.upcoming.sort((a, b) => (a.next ? a.next.date : '9') < (b.next ? b.next.date : '9') ? -1 : 1);
     return out;
@@ -583,8 +603,15 @@
   // ---------- ranked chase list: open dollars, age and last reply ----------
   function chaseList(state, now) {
     now = now == null ? Date.now() : now; const td = today(now), by = {};
+    const newest = {};
+    Object.values(state.docs || {}).forEach(d => { if (hasQuote(d) && !hasInvoice(d) && isSent(d) && isOpen(d) && !isDead(d)) { const k = d.leadId + '|' + tradeOf(state, d), cur = newest[k]; if (!cur || (d.sentAt || d.created || 0) > (cur.sentAt || cur.created || 0)) newest[k] = d; } });
     Object.values(state.docs || {}).forEach(d => {
-      const l = (state.leads || {})[d.leadId]; if (!isChasing(d, l) || !l || l.dnc) return;
+      const l = (state.leads || {})[d.leadId]; if (!l || l.dnc) return;
+      const isQ = hasQuote(d) && !hasInvoice(d);
+      if (isQ && newest[d.leadId + '|' + tradeOf(state, d)] !== d) return;   // v3.0.6: only the newest open quote counts per customer
+      const cm = isQ ? leadCommit(state, l, now) : null; if (cm && cm.doc.id === d.id) return;   // said yes: lives under Jobs booked
+      const waiting = isQ && isSent(d) && isOpen(d) && !isDead(d) && !leadHeld(l) && paidDiagnostic(state, l);
+      if (!isChasing(d, l) && !waiting) return;
       const x = by[l.id] = by[l.id] || { lead: l, amt: 0, owed: 0, quoted: 0, docs: [], oldest: now };
       const a = openAmount(d); x.amt += a; if (hasInvoice(d) && balance(d) > 0) x.owed += a; else x.quoted += a; x.docs.push(d); x.oldest = Math.min(x.oldest, d.sentAt);
     });
@@ -593,7 +620,7 @@
       const booked = bookingsAhead(l, now)[0];
       const replied = awaitingReply(l, now), quietDays = lo ? diffDays(dayOf(lo), td) : age;
       let score = Math.log10(x.amt + 10) * 20 + (x.owed ? 25 : 0) + Math.min(age, 45) * 0.8 + (replied ? 30 : 0) + Math.min(quietDays, 14) * 1.5 - (lastOutMsgDay(l) === td ? 60 : 0);
-      const why = [(x.owed ? money(x.owed) + ' owed' : '') , (x.quoted ? money(x.quoted) + ' quoted' : ''), 'sent ' + (age === 0 ? 'today' : age + 'd ago'), booked ? 'booked ' + niceDay(booked.date) : (replied ? 'they replied, your move' : (li ? 'last reply ' + diffDays(dayOf(li), td) + 'd ago' : 'no reply yet'))].filter(Boolean).join(' · ');
+      const why = [statusLine(state, l, now) && !x.owed ? statusLine(state, l, now) : '', (x.owed ? money(x.owed) + ' owed' : '') , (x.quoted ? money(x.quoted) + ' quoted' : ''), 'sent ' + (age === 0 ? 'today' : age + 'd ago'), booked ? 'booked ' + niceDay(booked.date) : (replied ? 'they replied, your move' : (li ? 'last reply ' + diffDays(dayOf(li), td) + 'd ago' : 'no reply yet'))].filter(Boolean).join(' · ');
       return Object.assign(x, { score: Math.round(score), age, replied: !!replied, booked: !!booked, why });
     }).sort((a, b) => b.score - a.score);
   }
@@ -709,11 +736,246 @@
       return (n.text || 'Busy') + (win ? ' (' + win + ')' : '');
     }).join(' ');
   }
+  // ---------- v3.0.6: one place per customer, commitments, work calendar, call kits, completed ----------
+  const COMMIT_RE = /verbal yes|said yes|confirmed (he|she|they)|committed|pending funds|funds (in |mid)|won\b/i;
+  const DIAG_RE = /inspect|diagnos|heater check|furnace check|safety check|tune.?up|system check|service call/i;
+  function leadQuotes(state, lead) {   // open, sent quotes (not invoices) for one customer, newest first
+    return Object.values(state.docs || {}).filter(d => d.leadId === lead.id && hasQuote(d) && !hasInvoice(d) && isSent(d) && isOpen(d) && !isDead(d))
+      .sort((a, b) => (b.sentAt || b.created || 0) - (a.sentAt || a.created || 0));
+  }
+  // said yes, waiting on timing or money: an explicit lead.commit, or a quote whose hold note records a verbal yes / funds date
+  function leadCommit(state, lead, now) {
+    if (!lead || lead.dnc) return null;
+    const qs = leadQuotes(state, lead), td = today(now);
+    const c = lead.commit && lead.commit.state ? lead.commit : null;
+    let doc = null;
+    if (c && c.docId) doc = qs.find(d => d.id === c.docId) || null;
+    if (!doc) doc = qs.find(d => COMMIT_RE.test(String(d.ladderHold || '')) || (c && !c.docId)) || null;
+    if (!doc) return null;
+    const note = (c && c.note) || String(doc.ladderHold || '');
+    const date = (c && c.date) || '';
+    const checkIn = lead.nextDate && lead.nextDate >= td ? lead.nextDate : '';
+    const mid = /mid[- ]?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*/i.exec(note);
+    const when = date ? 'starts ' + niceDay(date) : (mid ? 'funds ' + mid[0].toLowerCase().replace('mid-', 'mid ').replace('mid', 'mid') : 'timing not set');
+    return { doc, amt: openAmount(doc), note, date, checkIn, label: 'Won, ' + when, state: (c && c.state) || 'won-pending-funds' };
+  }
+  function paidDiagnostic(state, lead) {
+    const docs = Object.values(state.docs || {}).filter(d => d.leadId === lead.id && hasInvoice(d) && !isDead(d) && paidAmt(d) > 0 && balance(d) === 0);
+    const byDoc = docs.find(d => DIAG_RE.test((d.charges || []).map(c => c.name || c.desc || '').join(' ') + ' ' + (d.found || '')));
+    if (byDoc) return true;
+    return (lead.jobs || []).some(j => j && (j.done || /paid/i.test(j.pay_status || '')) && /paid/i.test(j.pay_status || '') && DIAG_RE.test(j.type || ''));
+  }
+  function statusLine(state, lead, now) {
+    if (!lead) return '';
+    if (lead.statusLine) return lead.statusLine;
+    const c = leadCommit(state, lead, now); if (c) return c.label;
+    if (leadQuotes(state, lead).length && paidDiagnostic(state, lead)) return 'Diagnostic paid, awaiting repair confirmation';
+    return '';
+  }
+
+
+  // ---------- v3.0.6 pipeline: one record per customer and trade, in exactly one stage ----------
+  const STAGES = ['new', 'contacted', 'quoted', 'committed', 'booked', 'completed'];
+  const STAGE_NAME = { new: 'New lead', contacted: 'Contacted', quoted: 'Quoted', committed: 'Committed', booked: 'Booked', completed: 'Completed' };
+  function tradeOf(state, d) { const br = brandOf(state, d); return String(br.trade || d.trade || d.pack || 'hvac').toLowerCase(); }
+  function leadTrade(l) { return String(l.trade || (l.legacy && l.legacy.pack) || 'hvac').toLowerCase(); }
+  function brandName(state, trade) { const b = (state.brands || []).find(x => String(x.trade).toLowerCase() === trade); return b ? b.name : trade; }
+  function pipeline(state, now) {
+    now = now == null ? Date.now() : now;
+    const b = board(state, now), td = today(now), pairs = {};
+    const P = (l, trade) => { trade = trade || leadTrade(l); const k = l.id + '|' + trade; return pairs[k] = pairs[k] || { key: k, lead: l, leadId: l.id, trade, brand: brandName(state, trade), stage: '', section: '', tasks: [], amt: 0, f: {} }; };
+    const jobTrade = (l, id) => { const j = (l.jobs || []).find(x => x && x.id === id); return j && j.pack ? String(j.pack).toLowerCase() : leadTrade(l); };
+    const qrows = b.open.concat(b.awaiting, b.held).filter(r => r.doc && r.lead && hasQuote(r.doc) && !hasInvoice(r.doc));
+    qrows.forEach(r => { const p = P(r.lead, tradeOf(state, r.doc)); if (!p.f.q || (r.doc.sentAt || 0) > (p.f.q.doc.sentAt || 0)) p.f.q = r; p.f.status = statusLine(state, r.lead, now); });
+    b.dueToday.forEach(r => { if (!r.lead) return; if (r.doc && r.doc.id) { const p = P(r.lead, tradeOf(state, r.doc)); if (p.f.q && p.f.q.doc.id === r.doc.id) p.f.due = r; else if (!hasQuote(r.doc) || hasInvoice(r.doc)) p.f.due = p.f.due || r; } else P(r.lead).f.textDue = r; });
+    b.upcoming.forEach(r => { if (r.lead && r.doc) { const p = P(r.lead, tradeOf(state, r.doc)); if (p.f.q && p.f.q.doc.id === r.doc.id) p.f.up = r; } });
+    b.committed.forEach(r => { const p = P(r.lead, tradeOf(state, r.doc)); p.f.commit = r; });
+    b.drafts.forEach(r => { if (r.lead) P(r.lead, tradeOf(state, r.doc)).f.draft = r; });
+    b.open.concat(b.held).forEach(r => { if (r.doc && r.lead && hasInvoice(r.doc) && balance(r.doc) > 0) P(r.lead, tradeOf(state, r.doc)).f.owed = r; });
+    b.booked.forEach(r => { P(r.lead, r.booking.jobId ? jobTrade(r.lead, r.booking.jobId) : leadTrade(r.lead)).f.booking = r; });
+    b.jobs.forEach(r => { P(r.lead, jobTrade(r.lead, r.job.id)).f.collect = r; });
+    b.replies.forEach(r => { if (!leadCommit(state, r.lead, now)) P(r.lead).f.reply = r; });   // a recorded yes means their last message is answered
+    b.newLeads.forEach(r => { P(r.lead).f.newLead = r; });
+    b.toCall.forEach(l => { P(l).f.call = true; });
+    const done = completed(state, now);
+    done.items.forEach(it => { const l = state.leads[it.leadId]; if (l && !l.dnc) P(l, it.trade || leadTrade(l)).f.paid = (P(l, it.trade || leadTrade(l)).f.paid || 0) + it.amt; });
+    // a lead with a booking row can sit in several pairs only if it truly has several trades; a stray pair made only by a reply, call or text flag joins the trade it already has
+    Object.values(pairs).forEach(p => {
+      const f = p.f, l = p.lead;
+      if (l.dnc) { p.stage = ''; return; }
+      const flagsOnly = !f.q && !f.commit && !f.draft && !f.owed && !f.booking && !f.collect && !f.paid;
+      if (flagsOnly) { const alt = Object.values(pairs).find(o => o !== p && o.lead === l && (o.f.q || o.f.commit || o.f.booking || o.f.collect || o.f.owed || o.f.paid)); if (alt) { ['reply', 'newLead', 'call', 'textDue'].forEach(k => { if (f[k] && !alt.f[k]) alt.f[k] = f[k]; }); p.drop = true; return; } }
+    });
+    Object.keys(pairs).forEach(k => { if (pairs[k].drop) delete pairs[k]; });
+    Object.values(pairs).forEach(p => {
+      const f = p.f, l = p.lead;
+      if (l.dnc) return;
+      if (f.booking || f.collect || f.owed) { p.stage = 'booked'; p.amt = f.booking ? f.booking.booking.amount || 0 : f.collect ? f.collect.amt : f.owed.amt; }
+      else if (f.commit) { p.stage = 'committed'; p.amt = f.commit.amt; }
+      else if (f.q) { p.stage = 'quoted'; p.amt = f.q.amt; }
+      else if (f.paid && !f.draft && !f.reply && !f.call && !f.textDue) p.stage = 'completed';
+      else if (f.newLead && !f.draft) p.stage = 'new';
+      else p.stage = (l.stage === 'New' || !l.stage) && !f.draft && !l.firstContactAt && !(l.log && l.log.length) ? 'new' : (f.paid && !f.draft ? 'completed' : 'contacted');
+      // next-step tasks only: what moves this customer to the next stage
+      const t = p.tasks;
+      if (f.reply) t.push('Reply to their message');
+      if (p.stage === 'new') t.push('Call or text to make first contact');
+      if (f.call) t.push((l.nextStep || 'Call').replace(/\s+/g, ' ').slice(0, 70));
+      if (f.textDue && !f.call) t.push('Send today\'s text');
+      if (f.draft) t.push('Send the ' + String(typeName_(f.draft.doc)).toLowerCase() + ' ' + (f.draft.doc.no || ''));
+      if (f.q && p.stage === 'quoted') t.push(f.due ? 'Text due today' : f.up && f.up.next ? 'Next text ' + niceDay(f.up.next.date) : 'Chase for a decision');
+      if (f.q && p.stage !== 'quoted' && p.stage !== 'committed') t.push('Also chase ' + (f.q.doc.no || 'the quote') + ' ' + money(f.q.amt));
+      if (f.commit) t.push(f.commit.commit.checkIn ? 'Check in ' + niceDay(f.commit.commit.checkIn) : 'Check in on timing');
+      if (f.booking) t.push('Do the job ' + niceDay(f.booking.booking.date) + (f.booking.booking.time ? ' ' + clock(f.booking.booking.time) : ''));
+      if (f.collect) t.push('Collect ' + money(f.collect.amt));
+      if (f.owed && !f.collect) t.push('Collect ' + money(f.owed.amt) + ' owed');
+      if (p.stage === 'completed') t.push('Ask for the review and referral');
+      p.section = l.hold === true || leadHeld(l) ? (p.stage === 'completed' ? '' : 'held')
+        : f.reply ? 'replies'
+        : p.stage === 'new' ? (f.newLead ? 'new' : '')
+        : p.stage === 'contacted' ? (f.call ? 'calls' : f.textDue ? 'text' : f.draft ? 'drafts' : '')
+        : p.stage === 'quoted' ? 'quoted'
+        : p.stage === 'committed' ? 'won'
+        : p.stage === 'booked' ? ((f.booking && !f.collect) ? 'booked' : 'collect') : '';
+      if (p.section === 'collect' && f.booking) p.section = 'booked';
+    });
+    return { pairs: Object.values(pairs), board: b, completed: done };
+  }
+  function typeName_(d) { return d.type === 'combo' ? 'Invoice + quote' : d.type === 'invoice' ? 'Invoice' : 'Quote'; }
+
+  // ---- work calendar: blocked time + standing limits + conflict checker ----
+  const STANDING = { noBefore: '09:00', oneCar: true, defaultMins: 120, gapMins: 30 };
+  function limits(state) { return Object.assign({}, STANDING, (state && state.settings && state.settings.limits) || {}); }
+  function toMin(t) { const m = /^(\d{1,2}):(\d{2})/.exec(t || ''); return m ? +m[1] * 60 + +m[2] : null; }
+  function blocks(state) { return scheduleNotes(state).filter(n => n && n.date); }
+  function scheduled(state) {   // every dated job on the calendar, from bookings and job records
+    const out = [], seen = {};
+    Object.values((state && state.leads) || {}).forEach(l => {
+      if (!l || l.dnc) return;
+      const add = (date, time, mins, what, id) => { if (!date) return; const k = l.id + '|' + date + '|' + (time || '') + '|' + (id || what); if (seen[k]) return; seen[k] = 1; out.push({ leadId: l.id, name: l.name, date, time: time || '', mins: whole(mins), what: what || '', id: id || '' }); };
+      if (l.booking && l.booking.date) add(l.booking.date, l.booking.time, l.booking.mins, l.booking.what, l.booking.jobId || 'booking');
+      (l.jobs || []).forEach(j => { if (!j || j.canceled) return; const w = jobWhen(j); if (w.date) add(w.date, w.time, j.mins, j.type || j.note, j.id); });
+    });
+    return out;
+  }
+  function conflicts(state, q) {   // q: { date, time, mins, leadId (own booking is skipped) }
+    const L = limits(state), out = [], date = q.date, t0 = toMin(q.time), mins = whole(q.mins) || L.defaultMins;
+    if (!date) return out;
+    if (t0 != null && L.noBefore && t0 < toMin(L.noBefore)) out.push({ kind: 'limit', text: 'No work before ' + clock(L.noBefore) + ' (school run). Earliest start is ' + clock(L.noBefore) + '.' });
+    blocks(state).filter(n => n.date === date).forEach(n => {
+      const s = toMin(n.start), e = toMin(n.end);
+      if (n.all_day || (s == null && e == null)) out.push({ kind: 'block', text: 'Blocked time that day: ' + (n.text || 'busy') + ' (all day).' });
+      else if (t0 == null) out.push({ kind: 'block', text: 'Blocked time that day: ' + (n.text || 'busy') + ' (' + clock(n.start || '') + ' to ' + clock(n.end || '') + '). Pick a time outside it.' });
+      else { const bs = s == null ? 0 : s, be = e == null ? 1440 : e; if (t0 < be && t0 + mins > bs) out.push({ kind: 'block', text: 'Overlaps blocked time: ' + (n.text || 'busy') + ' (' + clock(n.start || '') + ' to ' + clock(n.end || '') + ').' }); }
+    });
+    scheduled(state).filter(j => j.date === date && j.leadId !== q.leadId).forEach(j => {
+      const s = toMin(j.time), jm = j.mins || L.defaultMins;
+      if (t0 == null || s == null) out.push({ kind: 'job', text: 'Already booked that day: ' + j.name + (j.time ? ' at ' + clock(j.time) : ' (no time set)') + '.' });
+      else if (t0 < s + jm + (L.oneCar ? L.gapMins : 0) && s < t0 + mins + (L.oneCar ? L.gapMins : 0)) out.push({ kind: 'job', text: (t0 < s + jm && s < t0 + mins ? 'Double-booked with ' : 'Too tight to drive between jobs (one truck, ' + L.gapMins + ' min gap) with ') + j.name + ' at ' + clock(j.time) + '.' });
+    });
+    return out;
+  }
+  function weekStrip(state, now, n) {
+    const td = today(now), days = [], jobs = scheduled(state);
+    for (let i = 0; i < (n || 7); i++) {
+      const d = addDays(td, i), dow = new Date(d + 'T12:00:00Z').getUTCDay();
+      if (dow === 0 && i > 0) continue;
+      const js = jobs.filter(j => j.date === d && !(state.leads[j.leadId] && state.leads[j.leadId].dnc)).sort((a, b) => (a.time || '99') < (b.time || '99') ? -1 : 1);
+      days.push({ date: d, jobs: js, blocked: blocks(state).some(b => b.date === d && (b.all_day || !b.start)), partial: blocks(state).some(b => b.date === d && !b.all_day && b.start) });
+    }
+    return days;
+  }
+
+  // ---- call kits: who / why / offer (premium first) / ask, by lead type ----
+  function bizDaysAfter(day, n) { let d = day; while (n > 0) { d = addDays(d, 1); const w = new Date(d + 'T12:00:00Z').getUTCDay(); if (w !== 0 && w !== 6) n--; } return d; }
+  function leadKind(l) {
+    const t = [l.tags, l.source, l.notes, l.segment, l.customer_type].concat([l.legacy && l.legacy.tags, l.legacy && l.legacy.segment, l.legacy && l.legacy.customer_type]).join(' ');
+    if (/bounce/i.test(t)) return 'bounce';
+    if (/B2B|property|realty|real estate|rental|broker|mobile home|inspect/i.test(t + ' ' + (l.name || ''))) return 'pm';
+    if (/past (bee|customer)|past_customer|zelle history/i.test(t)) return 'past';
+    return 'lead';
+  }
+  const KIT = { bounce: 'Bounce revival', pm: 'Property managers and realtors', past: 'Past customers', lead: 'New lead' };
+  function lastTouchText(l) {
+    const lo = lastOut(l), li = lastIn(l), m = /emailed (\d{4}-\d{2}-\d{2})/i.exec(l.notes || '');
+    const t = Math.max(lo, li);
+    if (t) return (li > lo ? 'They replied ' : 'We reached out ') + niceDay(dayOf(t));
+    if (m) return 'Emailed ' + niceDay(m[1]);
+    if (/bounce/i.test(l.notes || '')) return 'Email bounced (Dec 1 sweep)';
+    return 'No contact logged yet';
+  }
+  function callBrief(state, l) {
+    const kind = leadKind(l), n = String(l.notes || ''), nm = String(l.name || '');
+    const parts = String(l.address || '').split(',').map(x => x.trim()).filter(Boolean);
+    const area = parts.length >= 2 ? parts[parts.length >= 3 ? 1 : 0] : parts[0] || '';
+    let who = (/Ask for (?:manager )?([A-Z][\w]+(?: \([^)]+\))?)/.exec(n) || /Contact: ([A-Z]\w+)/.exec(n) || /manager per reviews: ([A-Z][a-z]+ [A-Z][a-z]+)/.exec(n) || [])[1] || '';
+    const hrs = (/(Office (?:Mon|Mon-)[^.\n]*|Mon-(?:Fri|Thu)[^.\n]*\d(?:am|pm)[^.\n]*)/.exec(n) || [])[1] || '';
+    const rec = (state.settings && state.settings.callKits) || {};
+    const first = String(l.name || '').split(/[,(]/)[0].trim();
+    const b = [];
+    const sales = {
+      bounce: { why: 'Our email to them bounced. Calling so we have a live contact.', offer: 'Priority no-heat vendor: same-day response if they call by noon, arrival text to you and the tenant, written price first. Heater check $99, no-heat diagnostic $129, repairs $150/hr.', ask: 'Who handles HVAC calls? Can I email the one-page offer, and can we take your next no-heat call?' },
+      pm: { why: 'Pitching us as their go-to HVAC vendor for rentals.', offer: 'Priority no-heat vendor: same-day response if they call by noon, arrival text, written price first. Heater check $99, diagnostic $129, repairs $150/hr.', ask: 'Can we take your next no-heat call or a first service call?' },
+      past: { why: 'Past customer. Check in and offer the Keeper plan.', offer: (l.best_fit_tier || (l.legacy && l.legacy.best_fit_tier) ? 'Keeper plan, top tier first, then step down to ' + (l.best_fit_tier || l.legacy.best_fit_tier) + (l.offer_price || (l.legacy && l.legacy.offer_price) ? ' (' + (l.offer_price || l.legacy.offer_price) + ')' : '') + '.' : 'Keeper plan, top tier first, then step down.'), ask: 'Want a tune-up on the calendar this month?' },
+      lead: { why: l.need ? 'They asked about: ' + String(l.need).slice(0, 80) : 'New lead. Reach out fast.', offer: 'Lead with the premium option, then the better and good options.', ask: 'Can I get you on the calendar for a visit?' }
+    }[kind];
+    b.push({ k: 'Who', v: [first, area, who ? 'Ask for ' + who : '', hrs].filter(Boolean).join(' · ') });
+    b.push({ k: 'Why', v: rec[kind] && rec[kind].why || sales.why });
+    b.push({ k: 'Offer', v: rec[kind] && rec[kind].offer || sales.offer });
+    b.push({ k: 'Ask', v: rec[kind] && rec[kind].ask || sales.ask });
+    const info = { company: nm, contact: who, phone: l.phone || '', address: l.address || '', source: [l.source, l.tags || (l.legacy && l.legacy.tags)].filter(Boolean).join(' · '), last: lastTouchText(l), notes: n.split('\n').filter(x => !/^\d{4}-\d{2}-\d{2} /.test(x)).join(' ').replace(/\s+/g, ' ').slice(0, 200) };
+    return { kind, kit: KIT[kind], bullets: b, info };
+  }
+  const OUTCOMES = { noanswer: 'No answer', voicemail: 'Left voicemail', interested: 'Interested (book)', notinterested: 'Not interested', dnc: 'Do not contact' };
+  function callOutcome(state, lead, kind, now) {   // logs the call and sets the next step. Sends nothing.
+    const td = today(now), at = now == null ? Date.now() : now;
+    lead.log = lead.log || [];
+    const say = { noanswer: 'Called, no answer', voicemail: 'Called, left voicemail', interested: 'Called: interested, book the visit', notinterested: 'Called: not interested', dnc: 'Called: asked not to be contacted (do not contact)' }[kind];
+    if (!say) return null;
+    lead.log.push({ at, dir: 'out', ch: 'call', text: say, outcome: kind });
+    lead.updated = at; lead.firstContactAt = lead.firstContactAt || at; lead.isNew = false;
+    if (kind === 'noanswer') { lead.nextStep = 'Call again after 9am on a weekday'; lead.nextDate = bizDaysAfter(td, 1); }
+    else if (kind === 'voicemail') { lead.nextStep = 'Call again after 9am on a weekday (left voicemail ' + niceDay(td) + ')'; lead.nextDate = bizDaysAfter(td, 3); }
+    else if (kind === 'interested') { lead.stage = 'Interested'; lead.nextStep = 'Interested: book the first visit'; lead.nextDate = td; }
+    else if (kind === 'notinterested') { lead.stage = 'Lost'; lead.lostReason = 'Not interested (call)'; lead.nextStep = ''; lead.nextDate = ''; }
+    else if (kind === 'dnc') { lead.dnc = true; lead.dncReason = 'Asked not to be contacted (call ' + niceDay(td) + ')'; lead.nextStep = ''; lead.nextDate = ''; }
+    return say;
+  }
+
+  // ---- completed: paid jobs, with review and referral ask status (nothing is sent from here) ----
+  const ASKS = ['not asked', 'asked', 'done'];
+  function askStatus(lead, key, which, paidAt) {
+    const a = lead && lead.asks && lead.asks[key] && lead.asks[key][which];
+    if (a) return a;
+    const re = which === 'review' ? /review/i : /referr/i;
+    const hit = (lead && lead.log || []).some(e => e.dir === 'out' && !e.test && e.at >= (paidAt || 0) && re.test(e.text || ''));
+    return hit ? 'asked' : 'not asked';
+  }
+  function completed(state, now) {
+    const items = [], seenDoc = {}, leads = (state && state.leads) || {};
+    Object.values(leads).forEach(l => (l.jobs || []).forEach(j => {
+      if (!j || j.canceled || !/paid/i.test(j.pay_status || '') && !j.paid) return;
+      const inv = (j.invoiceDoc && state.docs[j.invoiceDoc]) || (j.invoice && Object.values(state.docs || {}).find(x => x.no === j.invoice && x.leadId === l.id)) || null; if (inv) seenDoc[inv.id] = 1;
+      const pays = inv ? realPayments(inv) : [], last = pays.reduce((m, p) => Math.max(m, p.at || 0), 0);
+      const w = jobWhen(j), date = (last ? dayOf(last) : '') || w.date || '';
+      items.push({ trade: j.pack ? String(j.pack).toLowerCase() : leadTrade(l), key: j.id, leadId: l.id, name: l.name, what: j.type || 'Job', date, amt: whole(j.amount) || (inv ? paidAmt(inv) : 0), method: (pays[0] && pays[0].method) || '', no: j.invoice || (inv && inv.no) || '', paidAt: last });
+    }));
+    Object.values((state && state.docs) || {}).forEach(d => {
+      if (seenDoc[d.id] || !hasInvoice(d) || isDead(d) || d.status !== 'paid' && balance(d) > 0 || paidAmt(d) <= 0) return;
+      const pays = realPayments(d), last = pays.reduce((m, p) => Math.max(m, p.at || 0), 0), l = leads[d.leadId];
+      items.push({ trade: tradeOf(state, d), key: d.id, leadId: d.leadId, name: (l && l.name) || (d.cust && d.cust.name) || '', what: ((d.charges || []).map(c => c.name || c.desc).filter(x => x && !/^invoice$/i.test(x))[0]) || d.found || 'Invoice ' + d.no, date: last ? dayOf(last) : '', amt: paidAmt(d), method: (pays[0] && pays[0].method) || '', no: d.no, paidAt: last });
+    });
+    items.forEach(it => { const l = leads[it.leadId]; it.review = askStatus(l, it.key, 'review', it.paidAt); it.referral = askStatus(l, it.key, 'referral', it.paidAt); });
+    items.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+    const td = today(now), ym = td.slice(0, 7);
+    return { items, count: items.length, total: items.reduce((s, x) => s + x.amt, 0), month: items.filter(x => (x.date || '').slice(0, 7) === ym).reduce((s, x) => s + x.amt, 0), monthCount: items.filter(x => (x.date || '').slice(0, 7) === ym).length };
+  }
   const API = { TZ, LADDER, NEW_ERA, dayOf, stampOf, today, addDays, diffDays, niceDay, longDay, ptStampToMs, whole, money, sum,
     hasQuote, hasInvoice, creditAmt, optionPrice, optionTotal, invoiceTotal, paidAmt, tipAmt, balance, brandOf, isKnockout, partnerOptions, partnerLine,
     optionRange, openAmount, isOpen, isSent, sentDay, ladderOrigin, stepDays, ladderDates, touchText, leadAgenda, nextTouchFor, lastOutTextDay, lastOutMsgDay, board, minsSince, waitLabel,
     lastIn, lastOut, RULES, rules, zoneOf, roundClean, laborPrice, partnerPrice, zonePrice, priceSuggest, sim, TEMPLATES, TEMPLATE_NAMES, tpl, fillDrop, msgCtx, message, clock, chaseList, cheatSheet, digits, prettyPhone, isMe, uid, migrate, blankState, nextNo, parseCSV, csvLeads, fill, first, realPayments,
-    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust, shortName, textWho, defaultQuoteOptions, GBB_TIERS, queueReviewTouch, reviewAskText, effortCount, addEffort, effortBucket, EFFORT_TARGET, scheduleNotes, scheduleWarn };
+    leadHeld, docHeld, isDead, isChasing, isOldHeld, preferChannel, inferChannel, awaitingReply, bookingsAhead, jobWhen, upgrade, nameKey, quoteFamily, quoteRev, findLeadByCust, shortName, textWho, defaultQuoteOptions, GBB_TIERS, queueReviewTouch, reviewAskText, effortCount, addEffort, effortBucket, EFFORT_TARGET, scheduleNotes, scheduleWarn,
+    pipeline, STAGES, STAGE_NAME, tradeOf, leadTrade, leadQuotes, leadCommit, paidDiagnostic, statusLine, limits, blocks, scheduled, conflicts, weekStrip, callBrief, callOutcome, OUTCOMES, leadKind, bizDaysAfter, completed, ASKS };
   API.TOUCH = TOUCH;
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else { root.C3 = API; root.C3_TOUCH = TOUCH; }
 })(typeof self !== 'undefined' ? self : this);
